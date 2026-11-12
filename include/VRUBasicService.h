@@ -11,6 +11,7 @@
 #include <functional>
 #include <atomic>
 #include <thread>
+#include <set>
 
 extern "C" {
   #include "VAM.h"
@@ -155,6 +156,10 @@ private:
 
     // Variable containing the distance of the nearest vehicle and pedestrian from the current pedestrian
     std::vector<distance_t> m_min_dist;
+
+    // Set of the ITS-S inside the safe distance "cube" of the ego VRU, at the last call of get_min_distance(), and when the last VAM was transmitted
+    std::set<uint64_t> m_safe_dist_inside;
+    std::set<uint64_t> m_safe_dist_reported;
 
     // VRU state variables
     int m_VRU_role;
