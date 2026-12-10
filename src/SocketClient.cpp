@@ -52,8 +52,7 @@ inline bool compare_mac(uint8_t mac_a[6],uint8_t mac_b[6]) {
 		mac_a[5]==mac_b[5]);
 }
 
-SocketClient::SocketClient(const int &raw_rx_sock,options_t* opts_ptr, ldmmap::LDMMap *db_ptr, std::string logfile_name,bool enable_security, std::string logfile_security, GeoNet* gn, JSONserver* json_server)
-{
+SocketClient::SocketClient(const int &raw_rx_sock,options_t* opts_ptr, ldmmap::LDMMap *db_ptr, std::string logfile_name,bool enable_security, std::string logfile_security, GeoNet* gn, JSONserver* json_server) {
 	m_raw_rx_sock = raw_rx_sock;
 	m_opts_ptr = opts_ptr;
 	m_db_ptr = db_ptr;
@@ -65,7 +64,7 @@ SocketClient::SocketClient(const int &raw_rx_sock,options_t* opts_ptr, ldmmap::L
 	m_client_id="unset";
 	m_logfile_file=nullptr;
 	m_printMsg=false;
-	m_stopflg=false;
+	m_stopflg=&terminatorFlag;
 	m_receptionInProgress=false;
 	m_unlock_pd_rd=-1;
 	m_unlock_pd_wr=-1;
@@ -79,19 +78,16 @@ SocketClient::SocketClient(const int &raw_rx_sock,options_t* opts_ptr, ldmmap::L
 	// m_terminate_routeros_rssi_flag=false;
 }
 
-void
-SocketClient::rxThr(void) {
+void SocketClient::rxThr(void) {
     pthread_setname_np(pthread_self(), "rx_thr");
 
-	size_t msglen=-1;
+	ssize_t msglen=-1;
 	uint8_t msgbuf[MSGBUF_MAXSIZ];
 
 	struct sockaddr_ll addrll;
 	socklen_t addrLen=sizeof(addrll);
 
-	m_receptionInProgress=true;
-
-	struct pollfd socketMon[2];
+	struct pollfd socketMon[3];
 
 	// Monitor the socket
 	socketMon[0].fd=m_raw_rx_sock;
@@ -103,13 +99,20 @@ SocketClient::rxThr(void) {
 	socketMon[1].revents=0;
 	socketMon[1].events=POLLIN;
 
+	// Monitor shutdown fd
+	socketMon[2].fd=shutdown_fd;
+	socketMon[2].revents=0;
+	socketMon[2].events=POLLIN;
+
 	fprintf(stdout,"[INFO] Message reception started on interface: %s. Socket: %d.\n",m_opts_ptr->dissemination_device.c_str(),m_raw_rx_sock);
 
 	struct ether_header* etherHeaderPtr;
 
-	while(m_stopflg==false) {
-		if(poll(socketMon,2,-1)>0) {
-			if(socketMon[0].revents>0) {
+	while(*m_stopflg==false) {
+		if(poll(socketMon,3,-1)>0) {
+			if(socketMon[1].revents>0 || socketMon[2].revents>0) {
+				break;
+			} else if(socketMon[0].revents>0) {
 				msglen=recvfrom(m_raw_rx_sock,msgbuf,sizeof(msgbuf),0,(struct sockaddr *)&addrll,&addrLen);
 
 				etherHeaderPtr=reinterpret_cast<struct ether_header *>(msgbuf);
@@ -131,21 +134,18 @@ SocketClient::rxThr(void) {
 					m_received_msg++;
 					manageMessage(msgbuf+sizeof(struct ether_header),msglen-sizeof(struct ether_header));
 				}
-			} else if(socketMon[1].revents>0) {
-				break;
 			}
 		}
 	}
 
 	fprintf(stdout,"[INFO] Message reception terminated on interface: %s\n",m_opts_ptr->dissemination_device.c_str());
 
-	m_unlock_pd_rd=-1;
-	m_unlock_pd_wr=-1;
+	// m_unlock_pd_rd=-1;
+	// m_unlock_pd_wr=-1;
 	m_receptionInProgress=false;
 }
 
-void 
-SocketClient::startReception(void) {
+void SocketClient::startReception(void) {
 	int m_unlock_pd[2]={-1,-1};
 
 	// Interpret "dis" as "no log file should be generated"
@@ -158,8 +158,8 @@ SocketClient::startReception(void) {
 			m_logfile_file=stdout;
 		} else {
 			// Opening the output file in write + append mode just to be safe in case the user does not change the file name
-			// between different executions of the S-LDM
-			m_logfile_file=fopen(m_logfile_name.c_str(),"wa");
+			// between different executions of OScar
+			m_logfile_file=fopen(m_logfile_name.c_str(),"w");
 		}
 	}
 
@@ -175,11 +175,8 @@ SocketClient::startReception(void) {
         // Create nl80211 socket for RSSI retrieval
         m_nl_sock_info = open_nl_socket(m_opts_ptr->dissemination_device);
 		
+		m_receptionInProgress=true;
 		std::thread runningRxThr(&SocketClient::rxThr,this);
-		// if(m_opts_ptr->rssi_aux_update_interval_msec>0) {
-		// 	std::thread runningRouterOSRSSIThr(&SocketClient::routerOS_RSSI_retriever,this);
-		// 	runningRouterOSRSSIThr.join();
-		// }
 
 		runningRxThr.join();
 
@@ -187,23 +184,24 @@ SocketClient::startReception(void) {
 	}
 }
 
-void 
-SocketClient::stopReception(void) {
-	// m_terminate_routeros_rssi_flag=true;
+void SocketClient::stopReception(void) {
+	// Close pipe
+	int rd=m_unlock_pd_rd.exchange(-1);
+	int wr=m_unlock_pd_wr.exchange(-1);
+	if(m_unlock_pd_wr!=-1) {
+		close(rd);
+		m_unlock_pd_wr=-1;
+	}	
+	if(wr!=-1) close(wr);
 
-	if(m_unlock_pd_rd!=-1 && m_unlock_pd_wr!=-1) {
-		if(write(m_unlock_pd_wr,"\0",1)<0) {
-			fprintf(stderr,"[ERROR] Failure to successfully execute stopReception(). The program behaviour may be unexpected from now on.\n");
-		}
-	}
-
-	if(m_logfile_name!="" && m_logfile_name!="stdout") {
+	// Close log
+	if(m_logfile_file!=nullptr && m_logfile_file!=stdout) {
 		fclose(m_logfile_file);
 	}
+	m_logfile_file=nullptr;
 }
 
-void 
-SocketClient::manageMessage(uint8_t *message_bin_buf,size_t bufsize) {
+void SocketClient::manageMessage(uint8_t *message_bin_buf,size_t bufsize) {
 	etsiDecoder::etsiDecodedData_t decodedData;
 
 	uint64_t bf = 0.0,af = 0.0;
@@ -239,7 +237,16 @@ SocketClient::manageMessage(uint8_t *message_bin_buf,size_t bufsize) {
 			}
 		}
 		std::cerr << "Error! Cannot decode ETSI packet!" << std::endl;
-		return;
+		
+		if(m_logfile_name!="") {
+            logfprintf(m_logfile_file,std::string("DECODER ERROR (Client ") + m_client_id + std::string(")"),"Cannot decode ETSI packet! Length=%zu Data=",bufsize);
+            for(size_t i=0;i<bufsize;i++) {
+                fprintf(m_logfile_file,"%02X",message_bin_buf[i]);
+            }
+            fprintf(m_logfile_file,"\n");
+            }
+
+        return;
 	}
 
 	if(m_logfile_name!="") {

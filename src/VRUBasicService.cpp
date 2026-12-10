@@ -75,13 +75,15 @@ VRUBasicService::VRUBasicService(){
 
   m_trigg_cond = NOT_VALID;
   
-  m_terminateFlag = false;
+  m_terminateFlag = &terminatorFlag;
+  m_clockFd=-1;
 
   m_force_10Hz_freq=false;
   m_force_20Hz_freq=false;
   
   // The log file and .csv file are disabled by default
   m_log_filename = "dis";
+  m_logfile_file = nullptr;
 
   m_met_sup_ptr = nullptr;
 }
@@ -243,8 +245,6 @@ void VRUBasicService::setStationType(long fixed_stationtype){
 }
 
 void VRUBasicService::startVamDissemination(){
-  // Set the termination condition to false
-  m_terminateFlag=false;
   
   // Error check
   if(m_btp==nullptr) {
@@ -257,12 +257,10 @@ void VRUBasicService::startVamDissemination(){
   m_VRU_clust_state = VRU_ACTIVE_STANDALONE;
   //}
 
-  while(m_terminateFlag==false); // Disseminate VAMs
+  while(*m_terminateFlag==false); // Disseminate VAMs
 }
 
 void VRUBasicService::startVamDissemination(int desync_ms){
-  // Set the termination condition to false
-  m_terminateFlag=false;
   
   // Error check
   if(m_btp==nullptr) {
@@ -275,7 +273,7 @@ void VRUBasicService::startVamDissemination(int desync_ms){
     m_VRU_clust_state = VRU_ACTIVE_STANDALONE;
   }
 
-  while(m_terminateFlag==false); // Disseminate VAMs
+  while(*m_terminateFlag==false); // Disseminate VAMs
 }
 
 std::string VRUBasicService::printMinDist(double minDist) {
@@ -291,6 +289,7 @@ void VRUBasicService::initDissemination(){
 
   //if((m_VRU_clust_state==VRU_ACTIVE_STANDALONE || m_VRU_clust_state==VRU_ACTIVE_CLUSTER_LEADER) && m_VRU_role==VRU_ROLE_ON)
   SCHEDULE(m_T_CheckVamGen_ms, checkVamConditions);
+  terminateDissemination();
 }
 
 void VRUBasicService::checkVamConditions(){
@@ -299,8 +298,6 @@ void VRUBasicService::checkVamConditions(){
   bool condition_verified;
   bool redundancy_mitigation;
   bool vamredmit_verified;
-  FILE* f_out=nullptr;
-  bool first=true;
   double currHead;
   double currSpeed;
   VDPGPSClient::VRU_position_latlon_t currPos;
@@ -310,289 +307,330 @@ void VRUBasicService::checkVamConditions(){
   double speed_diff=-1;
   
   // Create a new timer to periodically check the VAM conditions, according to the standard
-  struct pollfd pollfddata;
-  int clockFd;
+  struct pollfd socketMon[2];
   
   // The last argument of timer_fd_create should be in microseconds
   if(m_force_20Hz_freq) {
       // Force 20 Hz VAM transmission
-      if (timer_fd_create(pollfddata, clockFd, 50 * 1e3) < 0) {
+      if (timer_fd_create(socketMon[0], m_clockFd, 50 * 1e3) < 0) {
           std::cerr << "[ERROR] Fatal error! Cannot create timer for the VAM dissemination" << std::endl;
           terminateDissemination();
           return;
       }
   } else if (m_force_10Hz_freq) {
     // Force 10 Hz VAM transmission
-      if (timer_fd_create(pollfddata, clockFd, 100 * 1e3) < 0) {
+      if (timer_fd_create(socketMon[0], m_clockFd, 100 * 1e3) < 0) {
           std::cerr << "[ERROR] Fatal error! Cannot create timer for the VAM dissemination" << std::endl;
           terminateDissemination();
           return;
       }
   } else {
     // The last argument of timer_fd_create should be in microseconds
-      if(timer_fd_create(pollfddata, clockFd, m_T_CheckVamGen_ms*1e3)<0) {
-        std::cerr << "[ERROR] Fatal error! Cannot create timer for the VAM dissemination" << std::endl;
-        terminateDissemination();
-        return;
-      }
+    if(timer_fd_create(socketMon[0], m_clockFd, m_T_CheckVamGen_ms*1e3)<0) {
+      std::cerr << "[ERROR] Fatal error! Cannot create timer for the VAM dissemination" << std::endl;
+      terminateDissemination();
+      return;
     }
+  }
+  // Monitor shutdown fd
+	socketMon[1].fd=shutdown_fd;
+	socketMon[1].revents=0;
+	socketMon[1].events=POLLIN;
 
   POLL_DEFINE_JUNK_VARIABLE();
   
   // If the print on log file is enabled, create the log file
   if(m_log_filename!="dis" && m_log_filename!="") {
-    char filename[strlen(m_log_filename.c_str())+1];
-    snprintf(filename,sizeof(filename),"%s",m_log_filename.c_str());
-
-    f_out=fopen(filename,"w");
+    m_logfile_file=fopen(m_log_filename.c_str(),"w");
+    if(m_logfile_file==nullptr) {
+      perror("[ERROR] Cannot open the VAM log file");
+    }
   }
   
   // The dissemination goes on until it is interrupted
-  while(m_terminateFlag==false){
-  	if(poll(&pollfddata,1,-1)>0){
-  		POLL_CLEAR_EVENT(clockFd);
-  		
-  		// Initializing
-      condition_verified=false;
-      vamredmit_verified=false;
-      redundancy_mitigation=false;
-      std::string data_head="";
-      std::string data_pos="";
-      std::string data_speed="";
-      std::string data_safed="";
-      std::string data_vamredmit="";
-      std::string data_time="";
-      		
-      // If no initial VAM has been triggered before checkVamConditions() has been called, throw an error
-      if(m_prev_heading==-1 || m_prev_speed==-1 || m_prev_pos.lat==-DBL_MAX || m_prev_pos.lon==-DBL_MAX)
-      {
-        std::cerr << "Error. checkVamConditions() was called before sending any VAM and this is not allowed." << std::endl;
-        terminateDissemination();
-        close(clockFd);
-        break;
-        //throw std::runtime_error("Error. checkVamConditions() was called before sending any VAM and this is not allowed.");
-      }
-      		
-      // Check if redundancy mitigation has to be applied
-  		if(m_N_GenVam_red == 0){
-    			redundancy_mitigation = checkVamRedundancyMitigation ();
-    	}
-    		
-    	/*
-   		* ETSI TS 103 300-3 V2.2.1 chap. 8 table 17 (no DCC)
-   		* One of the following ITS-S dynamics related conditions is given:
-  		*/
-
-      if(m_force_20Hz_freq || m_force_10Hz_freq) {
-          auto vam_result = generateAndEncodeVam();
-
-          if(vam_result==VAM_NO_ERROR)
-          {
-              condition_verified=true;
-          } else {
-              std::cerr << "Cannot generate VAM. Error code: " << std::to_string(vam_result) << std::endl;
-          }
-
-          goto goto_print;
-      }
-
-  		/* 1a)
-   		* The absolute difference between the current heading of the originating
-   		* ITS-S and the heading included in the VAM previously transmitted by the
-   		* originating ITS-S exceeds 4°;
-  		*/
-      currHead=(double)m_VRUdp->getPedHeadingValue();
-      
-    	if(currHead != (double)HeadingValue_unavailable && abs(currHead) < abs(-DBL_MAX)) { // Check if the heading has an out of range value
-    		head_diff = currHead - m_prev_heading;
-  			head_diff += (head_diff>180.0) ? -360.0 : (head_diff<-180.0) ? 360.0 : 0.0;
-
-  			// Create the data for the log print
-            data_head="[HEADING] HeadingUnavailable="+std::to_string((float)HeadingValue_unavailable/10)+" PrevHead="+std::to_string(m_prev_heading)+" CurrHead="+std::to_string(currHead)+" HeadDiff="+std::to_string(head_diff)+"\n";
-        		
-  			if (head_diff > m_head_th || head_diff < -m_head_th)
-    		{
-      		if(!redundancy_mitigation && (m_N_GenVam_red==0 || m_N_GenVam_red==m_N_GenVam_max_red)){
-            if (m_T_next_dcc == -1 || now - lastVamGen >= m_T_next_dcc)
-            {
-              m_N_GenVam_red = 0;
-
-              m_trigg_cond = HEADING_CHANGE;
-              vam_error = generateAndEncodeVam ();
-              if(vam_error==VAM_NO_ERROR)
-              {
-                condition_verified = true;
-                m_head_sent++;
-              } else {
-                std::cerr << "Cannot generate VAM. Error code: " << std::to_string(vam_error) << std::endl;
-              }
-            }
-        	} else{
-          	m_N_GenVam_red++;
-          	vamredmit_verified = true;
-        	}
-    		}	
-    	} else {
-    		m_prev_heading = (double)HeadingValue_unavailable;
-        currHead=(double)HeadingValue_unavailable;
-        head_diff = currHead - m_prev_heading;
-
-        // Create the data for the log print
-        data_head="[HEADING] HeadingUnavailable="+std::to_string((float)HeadingValue_unavailable)+" PrevHead="+std::to_string(m_prev_heading)+" CurrHead="+std::to_string(currHead)+" HeadDiff="+std::to_string(head_diff)+"\n";
-      }
-      		
-      /* 1b)
-   		* the distance between the current position of the originating ITS-S and
-   		* the position included in the VAM previously transmitted by the originating
-   		* ITS-S exceeds 4 m;
-  		*/
-      currPos=m_VRUdp->getPedPosition();
-
-  		pos_diff = haversineDist(currPos.lat, currPos.lon, m_prev_pos.lat, m_prev_pos.lon); // Compute the position difference with the previous VAM sent
-  		// Create the data for the log print
-      data_pos="[DISTANCE] PrevLat="+std::to_string(m_prev_pos.lat)+" PrevLon="+std::to_string(m_prev_pos.lon)+" CurrLat="+std::to_string(currPos.lat)+" CurrLon="+std::to_string(currPos.lon)+" PosDiff="+std::to_string(pos_diff)+"\n";
-      		
-      if (!condition_verified && !vamredmit_verified && (pos_diff > m_pos_th || pos_diff < -m_pos_th)){
-        if(!redundancy_mitigation && (m_N_GenVam_red==0 || m_N_GenVam_red==m_N_GenVam_max_red)){
-          if (m_T_next_dcc == -1 || now - lastVamGen >= m_T_next_dcc)
-          {
-            m_N_GenVam_red = 0;
-
-            m_trigg_cond = POSITION_CHANGE;
-            vam_error = generateAndEncodeVam ();
-            if(vam_error==VAM_NO_ERROR)
-            {
-              condition_verified = true;
-              m_pos_sent++;
-            } else {
-              std::cerr << "Cannot generate VAM. Error code: " << std::to_string(vam_error) << std::endl;
-            }
-          }
-        } else{
-          m_N_GenVam_red++;
-          vamredmit_verified = true;
+  while(*m_terminateFlag == false) {
+    if(poll(socketMon,2,-1)>0) {
+			if(socketMon[1].revents>0) {
+				break;
+			} else if(socketMon[0].revents>0) {
+        POLL_CLEAR_EVENT(m_clockFd);
+        // Initializing
+        condition_verified=false;
+        vamredmit_verified=false;
+        redundancy_mitigation=false;
+        std::string data_head="";
+        std::string data_pos="";
+        std::string data_speed="";
+        std::string data_safed="";
+        std::string data_vamredmit="";
+        std::string data_time="";
+            
+        // If no initial VAM has been triggered before checkVamConditions() has been called, throw an error
+        if(m_prev_heading==-1 || m_prev_speed==-1 || m_prev_pos.lat==-DBL_MAX || m_prev_pos.lon==-DBL_MAX) {
+          std::cerr << "Error. checkVamConditions() was called before sending any VAM and this is not allowed." << std::endl;
+          terminateDissemination();
+          break;
+          //throw std::runtime_error("Error. checkVamConditions() was called before sending any VAM and this is not allowed.");
         }
-      }
-    		
-    	/* 1c)
-   		* The absolute difference between the current speed of the originating ITS-S
-   		* and the speed included in the VAM previously transmitted by the originating
-   		* ITS-S exceeds 0,5 m/s.
-  		*/
-      currSpeed=m_VRUdp->getPedSpeedValue();
+            
+        // Check if redundancy mitigation has to be applied
+        if(m_N_GenVam_red == 0) {
+            redundancy_mitigation = checkVamRedundancyMitigation ();
+        }
+          
+        /*
+        * ETSI TS 103 300-3 V2.2.1 chap. 8 table 17 (no DCC)
+        * One of the following ITS-S dynamics related conditions is given:
+        */
 
-  		if(currSpeed != (double)SpeedValue_unavailable && abs(currSpeed) < 1000000) { // Check if the speed has an out of range value
-  			speed_diff = currSpeed - m_prev_speed;
+        if(m_force_20Hz_freq || m_force_10Hz_freq) {
+            auto vam_result = generateAndEncodeVam();
 
-            data_speed="[SPEED] SpeedUnavailable="+std::to_string((float)SpeedValue_unavailable)+" PrevSpeed="+std::to_string(m_prev_speed)+" CurrSpeed="+std::to_string(currSpeed)+" SpeedDiff="+std::to_string(speed_diff)+"\n";
+            if(vam_result==VAM_NO_ERROR)
+            {
+                condition_verified=true;
+            } else {
+                std::cerr << "Cannot generate VAM. Error code: " << std::to_string(vam_result) << std::endl;
+            }
+
+            goto goto_print;
+        }
+
+        /* 1a)
+        * The absolute difference between the current heading of the originating
+        * ITS-S and the heading included in the VAM previously transmitted by the
+        * originating ITS-S exceeds 4°;
+        */
+        currHead=(double)m_VRUdp->getPedHeadingValue();
         
-  			if (!condition_verified && !vamredmit_verified && (speed_diff > m_speed_th || speed_diff < -m_speed_th))
-    		{
-      		if(!redundancy_mitigation && (m_N_GenVam_red==0 || m_N_GenVam_red==m_N_GenVam_max_red)){
+        if(currHead != (double)HeadingValue_unavailable && abs(currHead) < abs(-DBL_MAX)) { // Check if the heading has an out of range value
+          head_diff = currHead - m_prev_heading;
+          head_diff += (head_diff>180.0) ? -360.0 : (head_diff<-180.0) ? 360.0 : 0.0;
+
+          // Create the data for the log print
+              data_head="[HEADING] HeadingUnavailable="+std::to_string((float)HeadingValue_unavailable/10)+" PrevHead="+std::to_string(m_prev_heading)+" CurrHead="+std::to_string(currHead)+" HeadDiff="+std::to_string(head_diff)+"\n";
+              
+          if (head_diff > m_head_th || head_diff < -m_head_th)
+          {
+            if(!redundancy_mitigation && (m_N_GenVam_red==0 || m_N_GenVam_red==m_N_GenVam_max_red)){
+              if (m_T_next_dcc == -1 || now - lastVamGen >= m_T_next_dcc)
+              {
+                m_N_GenVam_red = 0;
+
+                m_trigg_cond = HEADING_CHANGE;
+                vam_error = generateAndEncodeVam ();
+                if(vam_error==VAM_NO_ERROR)
+                {
+                  condition_verified = true;
+                  m_head_sent++;
+                } else {
+                  std::cerr << "Cannot generate VAM. Error code: " << std::to_string(vam_error) << std::endl;
+                }
+              }
+            } else{
+              m_N_GenVam_red++;
+              vamredmit_verified = true;
+            }
+          }	
+        } else {
+          m_prev_heading = (double)HeadingValue_unavailable;
+          currHead=(double)HeadingValue_unavailable;
+          head_diff = currHead - m_prev_heading;
+
+          // Create the data for the log print
+          data_head="[HEADING] HeadingUnavailable="+std::to_string((float)HeadingValue_unavailable)+" PrevHead="+std::to_string(m_prev_heading)+" CurrHead="+std::to_string(currHead)+" HeadDiff="+std::to_string(head_diff)+"\n";
+        }
+            
+        /* 1b)
+        * the distance between the current position of the originating ITS-S and
+        * the position included in the VAM previously transmitted by the originating
+        * ITS-S exceeds 4 m;
+        */
+        currPos=m_VRUdp->getPedPosition();
+
+        pos_diff = haversineDist(currPos.lat, currPos.lon, m_prev_pos.lat, m_prev_pos.lon); // Compute the position difference with the previous VAM sent
+        // Create the data for the log print
+        data_pos="[DISTANCE] PrevLat="+std::to_string(m_prev_pos.lat)+" PrevLon="+std::to_string(m_prev_pos.lon)+" CurrLat="+std::to_string(currPos.lat)+" CurrLon="+std::to_string(currPos.lon)+" PosDiff="+std::to_string(pos_diff)+"\n";
+            
+        if (!condition_verified && !vamredmit_verified && (pos_diff > m_pos_th || pos_diff < -m_pos_th)){
+          if(!redundancy_mitigation && (m_N_GenVam_red==0 || m_N_GenVam_red==m_N_GenVam_max_red)){
             if (m_T_next_dcc == -1 || now - lastVamGen >= m_T_next_dcc)
             {
               m_N_GenVam_red = 0;
 
-              m_trigg_cond = SPEED_CHANGE;
+              m_trigg_cond = POSITION_CHANGE;
               vam_error = generateAndEncodeVam ();
               if(vam_error==VAM_NO_ERROR)
               {
                 condition_verified = true;
-                m_speed_sent++;
+                m_pos_sent++;
               } else {
                 std::cerr << "Cannot generate VAM. Error code: " << std::to_string(vam_error) << std::endl;
               }
-            }
-        	} else{
-          	m_N_GenVam_red++;
-          	vamredmit_verified = true;
-        	}
-    		}
-  		} else{
-  			m_prev_speed=SpeedValue_unavailable;
-            currSpeed=SpeedValue_unavailable;
-            speed_diff = currSpeed - m_prev_speed;
-
-            // Create the data for the log print
-            data_speed="[SPEED] SpeedUnavailable="+std::to_string((float)SpeedValue_unavailable)+" PrevSpeed="+std::to_string(m_prev_speed)+" CurrSpeed="+std::to_string(currSpeed)+" SpeedDiff="+std::to_string(speed_diff)+"\n";
-  		}
-  		
-  		// Computation of the longitudinal safe distance
-  		m_long_safe_d = abs(m_VRUdp->getPedSpeedValue ()*(T_GenVamMax_ms/1000));
-
-  		// Get the minimum distance of other vehicles/pedestrians from the current pedestrian
-  		m_min_dist = get_min_distance (m_LDM);
-  		
-  		/* 1d)
-   		* If the longitudinal distance between the originating ITS-S and the nearest pedestrian/vehicle
-   		* is smaller than v/t, where v is the current longitudinal speed of the originating ITS-S
-   		* and t is the maximum time interval between the generation of two consecutive VAMs, the lateral
-   		* distance smaller than 2 m and the vertical distance smaller than 5 m, a VAM must be transmitted
-  		*/
-  		
-  		data_safed = "[SAFE DISTANCES] LongSafeDist="+std::to_string(m_long_safe_d)+" LatSafeDist="+std::to_string(m_lat_safe_d)+" VertSafeDist="+std::to_string(m_vert_safe_d)+" MinLongDistVeh="+printMinDist(m_min_dist[1].longitudinal)+" MinLatDistVeh="+printMinDist(m_min_dist[1].lateral)+" MinVertDistVeh="+printMinDist(m_min_dist[1].vertical)+" MinLongDistPed="+printMinDist(m_min_dist[0].longitudinal)+" MinLatDistPed="+printMinDist(m_min_dist[0].lateral)+" MinVertDistPed="+printMinDist(m_min_dist[0].vertical)+"\n";
-  		
-  		if (!condition_verified && m_min_dist[1].longitudinal < m_long_safe_d && m_min_dist[1].lateral < m_lat_safe_d && m_min_dist[1].vertical < m_vert_safe_d)
-    	{
-      	m_N_GenVam_red = 0;
-
-      	m_trigg_cond = SAFE_DISTANCES;
-      	m_min_dist[1].safe_dist = true;
-      	vam_error = generateAndEncodeVam ();
-      	if(vam_error==VAM_NO_ERROR)
-        {
-          condition_verified = true;
-          vamredmit_verified = false;
-          m_safedist_sent++;
-        } else {
-          std::cerr << "Cannot generate VAM. Error code: " << std::to_string(vam_error) << std::endl;
-        }
-    	} else{
-      	if(!condition_verified && !vamredmit_verified && m_min_dist[0].longitudinal < m_long_safe_d && m_min_dist[0].lateral < m_lat_safe_d && m_min_dist[0].vertical < m_vert_safe_d)
-        {
-          if(!redundancy_mitigation && (m_N_GenVam_red==0 || m_N_GenVam_red==m_N_GenVam_max_red)){
-            m_N_GenVam_red = 0;
-
-            m_trigg_cond = SAFE_DISTANCES;
-            m_min_dist[0].safe_dist = true;
-            vam_error = generateAndEncodeVam ();
-            if(vam_error==VAM_NO_ERROR)
-            {
-              condition_verified = true;
-              m_safedist_sent++;
-            } else {
-              std::cerr << "Cannot generate VAM. Error code: " << std::to_string(vam_error) << std::endl;
             }
           } else{
             m_N_GenVam_red++;
             vamredmit_verified = true;
           }
         }
-    	}
-    		
-    	/* 2)
-   		* The time elapsed since the last VAM generation is equal to or greater than T_GenVam
-  		*/
-  		now=computeTimestampUInt64()/NANO_TO_MILLI;
-      time_difference=now-lastVamGen;
-      		
-      // Create the data for the log print
-      data_time="[TIME] Timestamp="+std::to_string(now)+" LastVAMSent="+std::to_string(lastVamGen)+" TimeThreshold="+std::to_string(m_T_GenVam_ms)+" TimeDiff="+std::to_string(time_difference)+" TimeNextVAM="+std::to_string(m_T_GenVam_ms - time_difference)+"\n";
-      		
-      if(!condition_verified && !vamredmit_verified && (now-lastVamGen>=m_T_GenVam_ms))
-      {
-      	if(!redundancy_mitigation && (m_N_GenVam_red==0 || m_N_GenVam_red==m_N_GenVam_max_red)){
-          if (m_T_next_dcc == -1 || now - lastVamGen >= m_T_next_dcc)
-          {
-            m_N_GenVam_red = 0;
+          
+        /* 1c)
+        * The absolute difference between the current speed of the originating ITS-S
+        * and the speed included in the VAM previously transmitted by the originating
+        * ITS-S exceeds 0,5 m/s.
+        */
+        currSpeed=m_VRUdp->getPedSpeedValue();
 
-            m_trigg_cond = MAX_TIME_ELAPSED;
-            vam_error = generateAndEncodeVam ();
-            if(vam_error==VAM_NO_ERROR)
+        if(currSpeed != (double)SpeedValue_unavailable && abs(currSpeed) < 1000000) { // Check if the speed has an out of range value
+          speed_diff = currSpeed - m_prev_speed;
+
+              data_speed="[SPEED] SpeedUnavailable="+std::to_string((float)SpeedValue_unavailable)+" PrevSpeed="+std::to_string(m_prev_speed)+" CurrSpeed="+std::to_string(currSpeed)+" SpeedDiff="+std::to_string(speed_diff)+"\n";
+          
+          if (!condition_verified && !vamredmit_verified && (speed_diff > m_speed_th || speed_diff < -m_speed_th))
+          {
+            if(!redundancy_mitigation && (m_N_GenVam_red==0 || m_N_GenVam_red==m_N_GenVam_max_red)){
+              if (m_T_next_dcc == -1 || now - lastVamGen >= m_T_next_dcc)
+              {
+                m_N_GenVam_red = 0;
+
+                m_trigg_cond = SPEED_CHANGE;
+                vam_error = generateAndEncodeVam ();
+                if(vam_error==VAM_NO_ERROR)
+                {
+                  condition_verified = true;
+                  m_speed_sent++;
+                } else {
+                  std::cerr << "Cannot generate VAM. Error code: " << std::to_string(vam_error) << std::endl;
+                }
+              }
+            } else{
+              m_N_GenVam_red++;
+              vamredmit_verified = true;
+            }
+          }
+        } else{
+          m_prev_speed=SpeedValue_unavailable;
+              currSpeed=SpeedValue_unavailable;
+              speed_diff = currSpeed - m_prev_speed;
+
+              // Create the data for the log print
+              data_speed="[SPEED] SpeedUnavailable="+std::to_string((float)SpeedValue_unavailable)+" PrevSpeed="+std::to_string(m_prev_speed)+" CurrSpeed="+std::to_string(currSpeed)+" SpeedDiff="+std::to_string(speed_diff)+"\n";
+        }
+        
+        // Computation of the longitudinal safe distance
+        m_long_safe_d = abs(m_VRUdp->getPedSpeedValue ()*(T_GenVamMax_ms/1000));
+
+        // Get the minimum distance of other vehicles/pedestrians from the current pedestrian
+        m_min_dist = get_min_distance (m_LDM);
+        
+        /* 1d)
+        * If the longitudinal distance between the originating ITS-S and the nearest pedestrian/vehicle
+        * is smaller than v/t, where v is the current longitudinal speed of the originating ITS-S
+        * and t is the maximum time interval between the generation of two consecutive VAMs, the lateral
+        * distance smaller than 2 m and the vertical distance smaller than 5 m, a VAM must be transmitted
+        */
+        
+        data_safed = "[SAFE DISTANCES] LongSafeDist="+std::to_string(m_long_safe_d)+" LatSafeDist="+std::to_string(m_lat_safe_d)+" VertSafeDist="+std::to_string(m_vert_safe_d)+" MinLongDistVeh="+printMinDist(m_min_dist[1].longitudinal)+" MinLatDistVeh="+printMinDist(m_min_dist[1].lateral)+" MinVertDistVeh="+printMinDist(m_min_dist[1].vertical)+" MinLongDistPed="+printMinDist(m_min_dist[0].longitudinal)+" MinLatDistPed="+printMinDist(m_min_dist[0].lateral)+" MinVertDistPed="+printMinDist(m_min_dist[0].vertical)+"\n";
+        
+        if (!condition_verified && m_min_dist[1].longitudinal < m_long_safe_d && m_min_dist[1].lateral < m_lat_safe_d && m_min_dist[1].vertical < m_vert_safe_d)
+        {
+          m_N_GenVam_red = 0;
+
+          m_trigg_cond = SAFE_DISTANCES;
+          m_min_dist[1].safe_dist = true;
+          vam_error = generateAndEncodeVam ();
+          if(vam_error==VAM_NO_ERROR)
+          {
+            condition_verified = true;
+            vamredmit_verified = false;
+            m_safedist_sent++;
+          } else {
+            std::cerr << "Cannot generate VAM. Error code: " << std::to_string(vam_error) << std::endl;
+          }
+        } else{
+          if(!condition_verified && !vamredmit_verified && m_min_dist[0].longitudinal < m_long_safe_d && m_min_dist[0].lateral < m_lat_safe_d && m_min_dist[0].vertical < m_vert_safe_d)
+          {
+            if(!redundancy_mitigation && (m_N_GenVam_red==0 || m_N_GenVam_red==m_N_GenVam_max_red)){
+              m_N_GenVam_red = 0;
+
+              m_trigg_cond = SAFE_DISTANCES;
+              m_min_dist[0].safe_dist = true;
+              vam_error = generateAndEncodeVam ();
+              if(vam_error==VAM_NO_ERROR)
+              {
+                condition_verified = true;
+                m_safedist_sent++;
+              } else {
+                std::cerr << "Cannot generate VAM. Error code: " << std::to_string(vam_error) << std::endl;
+              }
+            } else{
+              m_N_GenVam_red++;
+              vamredmit_verified = true;
+            }
+          }
+        }
+          
+        /* 2)
+        * The time elapsed since the last VAM generation is equal to or greater than T_GenVam
+        */
+        now=computeTimestampUInt64()/NANO_TO_MILLI;
+        time_difference=now-lastVamGen;
+            
+        // Create the data for the log print
+        data_time="[TIME] Timestamp="+std::to_string(now)+" LastVAMSent="+std::to_string(lastVamGen)+" TimeThreshold="+std::to_string(m_T_GenVam_ms)+" TimeDiff="+std::to_string(time_difference)+" TimeNextVAM="+std::to_string(m_T_GenVam_ms - time_difference)+"\n";
+            
+        if(!condition_verified && !vamredmit_verified && (now-lastVamGen>=m_T_GenVam_ms))
+        {
+          if(!redundancy_mitigation && (m_N_GenVam_red==0 || m_N_GenVam_red==m_N_GenVam_max_red)){
+            if (m_T_next_dcc == -1 || now - lastVamGen >= m_T_next_dcc)
             {
-              condition_verified = true;
-              m_time_sent++;
+              m_N_GenVam_red = 0;
+
+              m_trigg_cond = MAX_TIME_ELAPSED;
+              vam_error = generateAndEncodeVam ();
+              if(vam_error==VAM_NO_ERROR)
+              {
+                condition_verified = true;
+                m_time_sent++;
+              } else {
+                std::cerr << "Cannot generate VAM. Error code: " << std::to_string(vam_error) << std::endl;
+              }
+            }
+          } else{
+            m_N_GenVam_red++;
+            vamredmit_verified = true;
+          }
+        }
+          
+        // Create data for the log print in case of VAM redundancy mitigation
+        data_vamredmit = "[REDUNDANCY MITIGATION] numSkipVAMsForRedMitMax="+std::to_string(m_N_GenVam_max_red)+" numSkipVAMsForRedMit="+std::to_string(m_N_GenVam_red)+" TimestampLastVAMGen="+std::to_string(lastVamGen)+" TimeIntervalSinceLastVAMGen="+std::to_string(time_difference)+"\n";
+          
+        goto_print:
+
+        if(m_logfile_file!=nullptr){
+          // Initializing
+          long int time=duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
+
+          std::string data="";
+          std::string sent="false";
+
+          std::string motivation;
+          std::string joint;
+          int numConditions=0;
+          std::string num_VAMs_sent="";
+
+          // Check the motivation of the VAM sent
+          if (!m_force_20Hz_freq && !m_force_10Hz_freq)
+          {
+            if (!condition_verified && !vamredmit_verified) {
+              motivation="none";
+              num_VAMs_sent="unavailable";
+            } else if(vamredmit_verified){
+              motivation="VAM Redundancy Mitigation";
+              num_VAMs_sent="unavailable";
             } else {
+              data="[VAM] VAM sent\n";
+              sent="true";
               std::cerr << "Cannot generate VAM. Error code: " << std::to_string(vam_error) << std::endl;
             }
           }
@@ -630,111 +668,94 @@ void VRUBasicService::checkVamConditions(){
         std::string data="";
         std::string sent="false";
 
-        std::string motivation;
-        std::string joint;
-        int numConditions=0;
-        std::string num_VAMs_sent="";
-
-        // Check the motivation of the VAM sent
-        if (!m_force_20Hz_freq && !m_force_10Hz_freq)
-        {
-          if (!condition_verified && !vamredmit_verified) {
-            motivation="none";
-            num_VAMs_sent="unavailable";
-          } else if(vamredmit_verified){
-            motivation="VAM Redundancy Mitigation";
-            num_VAMs_sent="unavailable";
-          } else {
-            data="[VAM] VAM sent\n";
-            sent="true";
-
-            if(head_diff > m_head_th || head_diff < -m_head_th) {
-              motivation="heading";
-              joint=joint+"H";
-              num_VAMs_sent=std::to_string(m_head_sent);
-              numConditions++;
-            }
-
-            if((pos_diff > 4.0 || pos_diff < -4.0)) {
-              motivation="position";
-              joint=joint+"P";
-              num_VAMs_sent=std::to_string(m_pos_sent);
-              numConditions++;
-            }
-
-            if(speed_diff > 0.5 || speed_diff < -0.5) {
-              motivation="speed";
-              joint=joint+"S";
-              num_VAMs_sent=std::to_string(m_speed_sent);
-              numConditions++;
-            }
-            
-            // fprintf(stdout,"[TBR] (%.7lf<%.7lf && %.7lf<%.7lf && %.7lf<%.7lf) || (%.7lf<%.7lf && %.7lf<%.7lf && %.7lf<%.7lf)\n",
-            //   m_min_dist[1].longitudinal,
-            //   m_long_safe_d,
-            //   m_min_dist[1].lateral,
-            //   m_lat_safe_d,
-            //   m_min_dist[1].vertical,
-            //   m_vert_safe_d,
-            //   m_min_dist[0].longitudinal,
-            //   m_long_safe_d,
-            //   m_min_dist[0].lateral,
-            //   m_lat_safe_d,
-            //   m_min_dist[0].vertical,
-            //   m_vert_safe_d
-            //   );
-
-            if((m_min_dist[1].longitudinal < m_long_safe_d && m_min_dist[1].lateral < m_lat_safe_d && m_min_dist[1].vertical < m_vert_safe_d) || (m_min_dist[0].longitudinal < m_long_safe_d && m_min_dist[0].lateral < m_lat_safe_d && m_min_dist[0].vertical < m_vert_safe_d)){
-              motivation="safe_distances";
-              joint=joint+"D";
-              num_VAMs_sent=std::to_string(m_safedist_sent);
-              numConditions++;
-            }
-
-            if(abs(time_difference - m_T_GenVam_ms) <= 10 || (m_T_GenVam_ms - time_difference) <= 0 ) {
-              motivation="time";
-              joint=joint+"T";
-              num_VAMs_sent=std::to_string(m_time_sent);
-              numConditions++;
-            }
-
-            // When joint with a single other motivation, the joint motivation should not be considered
-            if(numConditions>1) {
-              motivation="joint("+joint+")";
-              if(joint=="HT") {
+              if(head_diff > m_head_th || head_diff < -m_head_th) {
                 motivation="heading";
+                joint=joint+"H";
+                num_VAMs_sent=std::to_string(m_head_sent);
+                numConditions++;
               }
-              if(joint=="PT") {
+
+              if((pos_diff > 4.0 || pos_diff < -4.0)) {
                 motivation="position";
+                joint=joint+"P";
+                num_VAMs_sent=std::to_string(m_pos_sent);
+                numConditions++;
               }
-              if(joint=="ST") {
+
+              if(speed_diff > 0.5 || speed_diff < -0.5) {
                 motivation="speed";
+                joint=joint+"S";
+                num_VAMs_sent=std::to_string(m_speed_sent);
+                numConditions++;
               }
-              if(joint=="DT") {
+              
+              // fprintf(stdout,"[TBR] (%.7lf<%.7lf && %.7lf<%.7lf && %.7lf<%.7lf) || (%.7lf<%.7lf && %.7lf<%.7lf && %.7lf<%.7lf)\n",
+              //   m_min_dist[1].longitudinal,
+              //   m_long_safe_d,
+              //   m_min_dist[1].lateral,
+              //   m_lat_safe_d,
+              //   m_min_dist[1].vertical,
+              //   m_vert_safe_d,
+              //   m_min_dist[0].longitudinal,
+              //   m_long_safe_d,
+              //   m_min_dist[0].lateral,
+              //   m_lat_safe_d,
+              //   m_min_dist[0].vertical,
+              //   m_vert_safe_d
+              //   );
+
+              if((m_min_dist[1].longitudinal < m_long_safe_d && m_min_dist[1].lateral < m_lat_safe_d && m_min_dist[1].vertical < m_vert_safe_d) || (m_min_dist[0].longitudinal < m_long_safe_d && m_min_dist[0].lateral < m_lat_safe_d && m_min_dist[0].vertical < m_vert_safe_d)){
                 motivation="safe_distances";
+                joint=joint+"D";
+                num_VAMs_sent=std::to_string(m_safedist_sent);
+                numConditions++;
+              }
+
+              if(abs(time_difference - m_T_GenVam_ms) <= 10 || (m_T_GenVam_ms - time_difference) <= 0 ) {
+                motivation="time";
+                joint=joint+"T";
+                num_VAMs_sent=std::to_string(m_time_sent);
+                numConditions++;
+              }
+
+              // When joint with a single other motivation, the joint motivation should not be considered
+              if(numConditions>1) {
+                motivation="joint("+joint+")";
+                if(joint=="HT") {
+                  motivation="heading";
+                }
+                if(joint=="PT") {
+                  motivation="position";
+                }
+                if(joint=="ST") {
+                  motivation="speed";
+                }
+                if(joint=="DT") {
+                  motivation="safe_distances";
+                }
+              }
+
+              if(condition_verified && strlen(motivation.c_str())==0) {
+                motivation="numPkt";
               }
             }
+          } else {
+              data = "[VAM] VAM sent\n";
+              sent = "true";
 
-            if(condition_verified && strlen(motivation.c_str())==0) {
-              motivation="numPkt";
-            }
+              motivation = "10/20Hz_forced";
+              numConditions++;
           }
-        } else {
-            data = "[VAM] VAM sent\n";
-            sent = "true";
 
-            motivation = "10/20Hz_forced";
-            numConditions++;
+          // Create the data for the log print
+          data+="[LOG] Timestamp="+std::to_string(time)+" VAMSent="+sent+" Motivation="+motivation+" NUMVAMsSent="+num_VAMs_sent+" HeadDiff="+std::to_string(head_diff)+" PosDiff="+std::to_string(pos_diff)+" SpeedDiff="+std::to_string(speed_diff)+" TimeDiff="+std::to_string(time_difference)+"\n";
+          data=data+data_head+data_pos+data_speed+data_safed+data_time+data_vamredmit+"\n";
+
+          // Print the data for the log
+          fprintf(m_logfile_file,"%s", data.c_str());
         }
-
-        // Create the data for the log print
-        data+="[LOG] Timestamp="+std::to_string(time)+" VAMSent="+sent+" Motivation="+motivation+" NUMVAMsSent="+num_VAMs_sent+" HeadDiff="+std::to_string(head_diff)+" PosDiff="+std::to_string(pos_diff)+" SpeedDiff="+std::to_string(speed_diff)+" TimeDiff="+std::to_string(time_difference)+"\n";
-        data=data+data_head+data_pos+data_speed+data_safed+data_time+data_vamredmit+"\n";
-
-        // Print the data for the log
-        fprintf(f_out,"%s", data.c_str());
-    	}
-  	}
+      }
+    }  
   }
 }
 
@@ -888,9 +909,19 @@ VRUBasicService::generateAndEncodeVam(){
 }
 
 uint64_t VRUBasicService::terminateDissemination(){
-  if(m_terminateFlag==false) {
-    m_terminateFlag=true;
+  if(*m_terminateFlag==false) {
+    *m_terminateFlag=true;
   }
+
+  if(m_clockFd!=-1) {
+    close(m_clockFd);
+    m_clockFd=-1;
+  }
+
+  if(m_logfile_file!=nullptr) {
+	  fclose(m_logfile_file);
+    m_logfile_file=nullptr;
+	}
 
   return m_vam_sent;
 }
