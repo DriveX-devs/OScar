@@ -95,6 +95,15 @@ VRUBasicService::get_min_distance(ldmmap::LDMMap* LDM) {
     min_distance[0].station_type = StationType_pedestrian;
     min_distance[1].station_type = StationType_passengerCar;
 
+    // min_inside[0] = whether the pedestrian currently stored in min_distance is inside the safe distances
+    // min_inside[1] = whether the vehicle currently stored in min_distance is inside the safe distances
+    bool min_inside[2] = {false,false};
+    // min_abs_distance[0] = the absolute distance of the pedestrian currently stored in min_distance
+    // min_abs_distance[1] = the absolute distance of the vehicle currently stored in min_distance
+    double min_abs_distance[2] = {DBL_MAX,DBL_MAX};
+
+    m_safe_dist_inside.clear();
+
     std::vector<ldmmap::LDMMap::returnedVehicleData_t> selectedStations;
 
     // Extract all stations from the LDM
@@ -183,22 +192,39 @@ VRUBasicService::get_min_distance(ldmmap::LDMMap* LDM) {
                     node_heading+RAD_2_DEG_ASN_UTILS(atan2(pos_ped.y-pos_node_xyz.y,pos_ped.x-pos_node_xyz.x))+RAD_2_DEG_ASN_UTILS((PI_CONST/2.0)-DEG_2_RAD_ASN_UTILS(node_heading)-atan2(pos_ped.y-pos_node_xyz.y,pos_ped.x-pos_node_xyz.x)));
         }
 
-        if(curr_distance.station_type == StationType_pedestrian){
-            if(curr_distance.lateral<min_distance[0].lateral && curr_distance.longitudinal<min_distance[0].longitudinal && curr_distance.vertical < min_distance[0].vertical){
-                min_distance[0].lateral = curr_distance.lateral;
-                min_distance[0].longitudinal = curr_distance.longitudinal;
-                min_distance[0].vertical = curr_distance.vertical;
+        // Here we select the station to be stored for each type (index 0: pedestrians, index 1: all the other ITS-S)
+        // A station inside the safe distances (lateral, longitudinal and vertical thresholds satisfied simultaneously) is always
+        // preferred to a station outside them, so that the safe distance condition is detected if at least one station satisfies it;
+        // among the stations which are all inside (or all outside) the safe distances, the nearest one is kept
+        
+        // The station type is used to select the index of the min_distance vector, which contains the minimum distance for each type of station
+        int idx = (curr_distance.station_type == StationType_pedestrian)?0:1;
+        // Check if the current remote ITS-S is inside the safe distances
+        bool curr_inside = curr_distance.lateral < m_lat_safe_d && curr_distance.longitudinal < m_long_safe_d && curr_distance.vertical < m_vert_safe_d;
+        // Compute the absolute distance of the current remote ITS-S from the ego VRU
+        double curr_abs_distance = sqrt(curr_distance.lateral*curr_distance.lateral+curr_distance.longitudinal*curr_distance.longitudinal+curr_distance.vertical*curr_distance.vertical);
 
-                min_distance[0].ID = curr_distance.ID;
+        // Implementation of ETSI TS 103 300-3, clause 6.4.1, condition 7: only the "new" stations which satisfy the safe distances condition
+        // "after the lastly transmitted VAM" shall trigger a VAM. A station which was already inside the safe distances when the
+        // last VAM was transmitted is therefore not considered, until it is found outside the safe distances at the time of a VAM transmission
+        if(curr_inside) {
+            m_safe_dist_inside.insert(curr_distance.ID);
+            if(m_safe_dist_reported.count(curr_distance.ID) > 0) {
+                continue;
             }
-        } else{
-            if(curr_distance.lateral<min_distance[1].lateral && curr_distance.longitudinal<min_distance[1].longitudinal && curr_distance.vertical < min_distance[1].vertical){
-                min_distance[1].lateral = curr_distance.lateral;
-                min_distance[1].longitudinal = curr_distance.longitudinal;
-                min_distance[1].vertical = curr_distance.vertical;
+        }
+        
+        // Update the minimum distance for the current station type if the current station is inside the safe distances and 
+        // the previous minimum distance was outside, or if both are inside (or both are outside) and the current station is closer than the previous minimum distance
+        if((curr_inside && !min_inside[idx]) || (curr_inside == min_inside[idx] && curr_abs_distance < min_abs_distance[idx])) {
+            min_distance[idx].lateral = curr_distance.lateral;
+            min_distance[idx].longitudinal = curr_distance.longitudinal;
+            min_distance[idx].vertical = curr_distance.vertical;
 
-                min_distance[1].ID = curr_distance.ID;
-            }
+            min_distance[idx].ID = curr_distance.ID;
+
+            min_inside[idx] = curr_inside;
+            min_abs_distance[idx] = curr_abs_distance;
         }
     }
 
@@ -605,6 +631,42 @@ void VRUBasicService::checkVamConditions(){
             } else {
               data="[VAM] VAM sent\n";
               sent="true";
+              std::cerr << "Cannot generate VAM. Error code: " << std::to_string(vam_error) << std::endl;
+            }
+          }
+        } else{
+          m_N_GenVam_red++;
+          vamredmit_verified = true;
+        }
+    	}
+    		
+    	// A VAM has been now transmitted
+      // Therefore, the ITS-S which are now inside the safe distances are not "new" anymore and
+      // can be stored inside m_safe_dist_reported, which is the set of ITS-S which have already been reported in a VAM
+    	if(condition_verified) {
+    		m_safe_dist_reported = m_safe_dist_inside;
+    	}
+
+    	// Create data for the log print in case of VAM redundancy mitigation
+    	data_vamredmit = "[REDUNDANCY MITIGATION] numSkipVAMsForRedMitMax="+std::to_string(m_N_GenVam_max_red)+" numSkipVAMsForRedMit="+std::to_string(m_N_GenVam_red)+" TimestampLastVAMGen="+std::to_string(lastVamGen)+" TimeIntervalSinceLastVAMGen="+std::to_string(time_difference)+"\n";
+    		
+      goto_print:
+
+    	if(m_log_filename!="dis" && m_log_filename!=""){
+    		// If the log file has not been set to append mode, then set it to append mode
+        if(first==true) {
+          char filename[strlen(m_log_filename.c_str())+1];
+          snprintf(filename,sizeof(filename),"%s",m_log_filename.c_str());
+
+          f_out=fopen(filename,"a");
+          first=false;
+        }
+        		
+        // Initializing
+        long int time=duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
+
+        std::string data="";
+        std::string sent="false";
 
               if(head_diff > m_head_th || head_diff < -m_head_th) {
                 motivation="heading";
