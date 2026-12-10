@@ -29,8 +29,9 @@ typedef struct CAMGenerationResult {
     int generationDeltaTime;
 } CAMGeneration_return_t;
 
+extern std::atomic<bool> terminatorFlag;
+extern int shutdown_fd;
 
-// TODO: important future work: implement terminateDissemination(), which should also close m_edcp_sock if needed
 class CABasicService
 {
 public:
@@ -76,9 +77,7 @@ public:
 
   //High frequency RSU container setters
   void setProtectedCommunicationsZonesRSU(asn1cpp::Seq<RSUContainerHighFrequency> sequence) {m_protectedCommunicationsZonesRSU = sequence;}
-
   uint64_t terminateDissemination();
-
   void setOwnPrivateIP(std::string own_private_IP) {m_own_private_IP=own_private_IP;}
   void setOwnPublicIP(std::string own_public_IP) {m_own_public_IP=own_public_IP;}
   void setPriority(int priority) {m_priority = (uint8_t) priority;}
@@ -96,6 +95,7 @@ private:
   void initDissemination();
   void RSUDissemination();
   void checkCamConditions();
+  
   // Main function to generate and send a new CAM
   CAMGeneration_return_t generateAndEncodeCam();
   int64_t computeTimestampUInt64();
@@ -124,6 +124,7 @@ private:
   StationType_t m_stationtype;
   
   std::string m_log_filename;
+	FILE *m_logfile_file;
   
   // Previous CAM relevant values
   double m_prev_heading;
@@ -145,7 +146,8 @@ private:
   // bool m_lowFreqContainerEnabled;
   // bool m_specialVehContainerEnabled;
 
-  std::atomic<bool> m_terminateFlag;
+  std::atomic<bool> *m_terminateFlag;
+  int m_clockFd;
 
   int m_edcp_sock;
 
@@ -161,6 +163,7 @@ private:
 
   long m_T_next_dcc = -1;
   uint8_t m_priority = 0;
+
 };
 
 #endif // CABASICSERVICE_H

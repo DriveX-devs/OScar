@@ -53,6 +53,9 @@ typedef struct distance {
     bool safe_dist;
 } distance_t;
 
+extern std::atomic<bool> terminatorFlag;
+extern int shutdown_fd;
+
 class VRUBasicService
 {
 public:
@@ -84,7 +87,6 @@ public:
 
     void startVamDissemination();
     void startVamDissemination(int desync_ms);
-
     uint64_t terminateDissemination();
     
     const long T_GenVamMin_ms = 100;
@@ -100,7 +102,6 @@ private:
     void checkVamConditions();
     bool checkVamRedundancyMitigation();
 
-    
     VRUBasicService_error_t generateAndEncodeVam();
     
     int64_t computeTimestampUInt64();
@@ -149,6 +150,7 @@ private:
     
     // Logging file
     std::string m_log_filename;
+    FILE *m_logfile_file;
 
     // Triggering condition
     triggcond_t m_trigg_cond;
@@ -160,7 +162,8 @@ private:
     int m_VRU_role;
     int m_VRU_clust_state;
     
-    std::atomic<bool> m_terminateFlag;
+    std::atomic<bool> *m_terminateFlag;
+    int m_clockFd;
 
     std::mutex m_vam_gen_mutex;
 

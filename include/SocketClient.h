@@ -28,11 +28,13 @@ extern "C" {
 
 // GeoNetworking Ethertype value
 #define GN_ETHERTYPE 0x8947
-
 typedef struct options{
 	std::string gnss_device;
 	std::string dissemination_device;
 } options_t;
+
+extern std::atomic<bool> terminatorFlag;
+extern int shutdown_fd;
 
 class SocketClient {
 	private:
@@ -56,7 +58,7 @@ class SocketClient {
 
         bool m_printMsg; // If 'true' each received message will be printed (default: 'false' - enable only for debugging purposes)
 
-		std::atomic<bool> m_stopflg;
+		std::atomic<bool> *m_stopflg;
 
 		std::atomic<bool> m_receptionInProgress;
 

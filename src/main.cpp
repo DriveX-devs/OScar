@@ -39,6 +39,8 @@
 #include <sys/socket.h>
 #include <net/ethernet.h>
 #include <linux/if_packet.h>
+#include <sys/eventfd.h>
+
 
 // Linux net include for the vehicle data tx thread
 #include <netdb.h>
@@ -72,6 +74,9 @@
 // Global atomic flag to terminate all the threads in case of errors
 std::atomic<bool> terminatorFlag;
 
+// Global descriptor to terminate all the threads
+int shutdown_fd = -1;
+
 // Global serial parser object
 UBXNMEAParserSingleThread serialParser;
 
@@ -98,6 +103,16 @@ typedef struct vizOptions {
 	std::string vehviz_nodejs_addr;
     StationType_t ego_station_type;
 } vizOptions_t;
+
+//  TODO: try to avoid the use of the variable "one"
+static void handle_sigint(int sig) {
+    (void)sig;
+    terminatorFlag = true;
+    uint8_t one = 1;
+    (void)write(shutdown_fd, &one, sizeof(one));  
+}
+
+
 
 void clearVisualizerObject(uint64_t id,void *vizObjVoidPtr) {
 	vehicleVisualizer *vizObjPtr = static_cast<vehicleVisualizer *>(vizObjVoidPtr);
@@ -144,26 +159,34 @@ void *VehVizUpdater_callback(void *arg) {
 	vehicleVisObj.connectToServer ();
 	vehicleVisObj.sendMapDraw(centralLatLon.first, centralLatLon.second);
 
-	globVehVizPtr=&vehicleVisObj;
-
+    std::unique_lock<std::mutex> synclck(syncmtx);
+    globVehVizPtr=&vehicleVisObj;
 	synccv.notify_all();
+    synclck.unlock();
 
 	// Create a new timer
-	struct pollfd pollfddata;
+	struct pollfd fdMon[2];
 	int clockFd;
 
 	std::cout << "[INFO] Vehicle visualizer updater started. Updated every " << vizopts_ptr->vehviz_update_interval_sec << " seconds." << std::endl;
 
-	if(timer_fd_create(pollfddata, clockFd, vizopts_ptr->vehviz_update_interval_sec*double(1e6))<0) {
+	if(timer_fd_create(fdMon[0], clockFd, vizopts_ptr->vehviz_update_interval_sec*double(1e6))<0) {
 		std::cerr << "[ERROR] Fatal error! Cannot create timer for the Vehicle Visualizer update thread!" << std::endl;
 		terminatorFlag = true;
 		pthread_exit(nullptr);
 	}
+    // Monitor shutdown fd
+    fdMon[1].fd=shutdown_fd;
+    fdMon[1].revents=0;
+    fdMon[1].events=POLLIN;
 
 	POLL_DEFINE_JUNK_VARIABLE();
 
 	while(terminatorFlag == false) {
-		if(poll(&pollfddata,1,-1)>0) {
+		if(poll(fdMon,2,-1)>0) {
+            if(fdMon[1].revents>0) {
+                break;
+            } else if(fdMon[0].revents>0) {
 			POLL_CLEAR_EVENT(clockFd);
 
 			// ---- These operations will be performed periodically ----
@@ -187,9 +210,8 @@ void *VehVizUpdater_callback(void *arg) {
 
 			vehVizUpdateContext_t vehVizCtx = {&vehicleVisObj, static_cast<uint64_t>(db_ptr->getStationID())};
 			db_ptr->executeOnAllContents(&updateVisualizer, static_cast<void *>(&vehVizCtx));
-
-			// --------
-
+            }
+			// -------
 		}
 	}
 
@@ -210,27 +232,37 @@ void *DBcleaner_callback(void *arg) {
 	ldmmap::LDMMap *db_ptr = static_cast<ldmmap::LDMMap *>(arg);
 
 	// Create a new timer
-	struct pollfd pollfddata;
+    struct pollfd fdMon[2];
 	int clockFd;
 
 	std::cout << "[INFO] Database cleaner started. The DB will be garbage collected every " << DB_CLEANER_INTERVAL_SECONDS << " seconds." << std::endl;
 
-	if(timer_fd_create(pollfddata, clockFd, DB_CLEANER_INTERVAL_SECONDS*1e6)<0) {
+	if(timer_fd_create(fdMon[0], clockFd, DB_CLEANER_INTERVAL_SECONDS*1e6)<0) {
 		std::cerr << "[ERROR] Fatal error! Cannot create timer for the DB cleaner thread!" << std::endl;
 		terminatorFlag = true;
 		pthread_exit(nullptr);
 	}
+    // Monitor shutdown fd
+    fdMon[1].fd=shutdown_fd;
+    fdMon[1].revents=0;
+    fdMon[1].events=POLLIN;
 
-	std::unique_lock<std::mutex> synclck(syncmtx);
+	
 
 	if(enable_hmi==true) {
-		synccv.wait(synclck);
+        std::unique_lock<std::mutex> synclck(syncmtx);
+        while(globVehVizPtr==nullptr && terminatorFlag==false) {
+			synccv.wait_for(synclck, std::chrono::milliseconds(200));
+		}
 	}
 
 	POLL_DEFINE_JUNK_VARIABLE();
 
 	while(terminatorFlag == false) {
-		if(poll(&pollfddata,1,-1)>0) {
+		if(poll(fdMon,2,-1)>0) {
+            if(fdMon[1].revents>0) {
+                break;
+            } else if(fdMon[0].revents>0) {
 			POLL_CLEAR_EVENT(clockFd);
 
 			// ---- These operations will be performed periodically ----
@@ -239,6 +271,7 @@ void *DBcleaner_callback(void *arg) {
 			db_ptr->deleteOlderThanAndExecute(DB_DELETE_OLDER_THAN_SECONDS*1e3,clearVisualizerObject,static_cast<void *>(globVehVizPtr));
 
 			// --------
+            }
 		}
 	}
 
@@ -252,17 +285,9 @@ void *DBcleaner_callback(void *arg) {
 }
 
 // Main CAM transmission thread
-void CAMtxThr(
-        VDPGPSClient* vdpgpsc,
-        int vehicleID,
-        std::string log_filename_CAM,
-        ldmmap::LDMMap *db_ptr,
-        bool force_20Hz_freq,
-        bool force_10Hz_freq,
-        CABasicService* cabs,
-        btp* BTP,
-        StationType_t ego_station_type
-    ) {
+void CAMtxThr( VDPGPSClient* vdpgpsc, int vehicleID, std::string log_filename_CAM, ldmmap::LDMMap *db_ptr, bool force_20Hz_freq,
+        bool force_10Hz_freq, CABasicService* cabs, btp* BTP, StationType_t ego_station_type) {
+
     pthread_setname_np(pthread_self(), "CAM_tx_thr");
 
     bool m_retry_flag=false;
@@ -274,10 +299,15 @@ void CAMtxThr(
     int cnt_CPM = 0;
     #pragma GCC diagnostic pop
 
+    pollfd shutMon;
+    shutMon.fd=shutdown_fd;
+	shutMon.revents=0;
+	shutMon.events=POLLIN;
+
     do {
         try {
             double test_lat, test_lon;
-            while (true) {
+            while (!terminatorFlag) {
                 VDPGPSClient::CAM_mandatory_data_t CAMdata;
 
                 std::cout << "[INFO] VDP GPS Client test: getting GNSS data..." << std::endl;
@@ -295,7 +325,7 @@ void CAMtxThr(
 
                 std::cout << "[INFO] Waiting for VDP to provide the position (a fix may not be yet available)..." << std::endl;
                 
-                sleep(1);
+                poll(&shutMon,1,1000);
                 cnt_CAM++;
             }
 
@@ -484,11 +514,7 @@ void radarReaderThr(std::string gnss_device,
     terminatorFlag=true;
 }
 
-void vehdataTxThread(std::string udp_sock_addr,
-              double periodicity_s,
-              std::string gnss_device,
-             int gnss_port,
-             bool use_gpsd) {
+void vehdataTxThread(std::string udp_sock_addr, double periodicity_s, std::string gnss_device, int gnss_port, bool use_gpsd) {
     pthread_setname_np(pthread_self(), "vehdata_tx_thr");
     VDPGPSClient vdpgpsc(gnss_device,gnss_port);
     vdpgpsc.selectGPSD(use_gpsd);
@@ -583,70 +609,77 @@ void vehdataTxThread(std::string udp_sock_addr,
     }
 
     // Create a new timer
-    struct pollfd pollfddata;
+    struct pollfd txMon[2];
     int clockFd;
 
     std::cout << "[INFO] Vehicle data transmission thread started. The vehicle data will be sent to " << dest_ip << ":" << dest_port <<  " every " << periodicity_s << " seconds." << std::endl;
 
-    if(timer_fd_create(pollfddata, clockFd, periodicity_s*1e6)<0) {
+    if(timer_fd_create(txMon[0], clockFd, periodicity_s*1e6)<0) {
         std::cerr << "[ERROR] Fatal error! Cannot create timer for the vehicle data transmission thread!" << std::endl;
         terminatorFlag = true;
         return;
     }
+    txMon[1].fd=shutdown_fd;
+	txMon[1].revents=0;
+	txMon[1].events=POLLIN;
 
     POLL_DEFINE_JUNK_VARIABLE();
 
-    while(terminatorFlag == false) {
-        if(poll(&pollfddata,1,0)>0) {
-            POLL_CLEAR_EVENT(clockFd);
+    while(!terminatorFlag) {
+        if(poll(txMon,2,-1)>0) {
+			if(txMon[1].revents>0) {
+				break;
+			} else if(txMon[0].revents>0) {
+                POLL_CLEAR_EVENT(clockFd);
 
-            auto vehdata = vdpgpsc.getCAMMandatoryData();
-            double lat = vehdata.latitude/1e7; // [deg]
-            double lon = vehdata.longitude/1e7; // [deg]
-            double altitude = vehdata.altitude.getValue()/100.0; // [m]
-            (void) altitude;
-            double speed = vehdata.speed.getValue()/100.0; // [m/s]
-            double heading = vehdata.heading.getValue()/10.0; // [deg]
-            double acceleration = vehdata.longAcceleration.getValue()/10.0; // [m/s^2]
-            double yawRate = vehdata.yawRate.getValue()/100.0; // [deg/s]
+                auto vehdata = vdpgpsc.getCAMMandatoryData();
+                double lat = vehdata.latitude/1e7; // [deg]
+                double lon = vehdata.longitude/1e7; // [deg]
+                double altitude = vehdata.altitude.getValue()/100.0; // [m]
+                (void) altitude;
+                double speed = vehdata.speed.getValue()/100.0; // [m/s]
+                double heading = vehdata.heading.getValue()/10.0; // [deg]
+                double acceleration = vehdata.longAcceleration.getValue()/10.0; // [m/s^2]
+                double yawRate = vehdata.yawRate.getValue()/100.0; // [deg/s]
 
-            // Check if at least the position is available; if not, do not send any message and iterate again
-            time_t seconds;
-            uint64_t microseconds;
-            struct timespec now;
-            double rt_tstamp_ms;
+                // Check if at least the position is available; if not, do not send any message and iterate again
+                time_t seconds;
+                uint64_t microseconds;
+                struct timespec now;
+                double rt_tstamp_ms;
 
-            if(clock_gettime(CLOCK_REALTIME, &now) == -1) {
-                perror("[WARN] Cannot get the current microseconds UTC timestamp");
-                rt_tstamp_ms = 0;
-            }
+                if(clock_gettime(CLOCK_REALTIME, &now) == -1) {
+                    perror("[WARN] Cannot get the current microseconds UTC timestamp");
+                    rt_tstamp_ms = 0;
+                }
 
-            seconds=now.tv_sec;
-            microseconds=round(now.tv_nsec/1e3);
+                seconds=now.tv_sec;
+                microseconds=round(now.tv_nsec/1e3);
 
-            // milliseconds, due to the rounding operation, shall not exceed 999999
-            if(microseconds > 999999) {
-                seconds++;
-                microseconds=0;
-            }
+                // milliseconds, due to the rounding operation, shall not exceed 999999
+                if(microseconds > 999999) {
+                    seconds++;
+                    microseconds=0;
+                }
 
-            rt_tstamp_ms = (seconds*1000000.0+microseconds)/1000.0;
+                rt_tstamp_ms = (seconds*1000000.0+microseconds)/1000.0;
 
-            if(lat>=-90.0 && lat<=90.0 && lon>=-180.0 && lon<=180.0) {
-                // Save all the gathered data in a human-readable string to be sent via UDP socket
-                std::string veh_data = "timestamp_monotonic=" + std::to_string(static_cast<double>(get_timestamp_us())/1000.0) +
-                                       ",timestamp_realtime=" + std::to_string(rt_tstamp_ms) +
-                                       ",lat=" + std::to_string(lat) +
-                                       ",lon=" + std::to_string(lon) +
-                                       ",speed=" + std::to_string(speed) +
-                                       ",heading=" + std::to_string(heading) +
-                                       ",acceleration=" + std::to_string(acceleration) +
-                                       ",yawRate=" + std::to_string(yawRate);
+                if(lat>=-90.0 && lat<=90.0 && lon>=-180.0 && lon<=180.0) {
+                    // Save all the gathered data in a human-readable string to be sent via UDP socket
+                    std::string veh_data = "timestamp_monotonic=" + std::to_string(static_cast<double>(get_timestamp_us())/1000.0) +
+                                        ",timestamp_realtime=" + std::to_string(rt_tstamp_ms) +
+                                        ",lat=" + std::to_string(lat) +
+                                        ",lon=" + std::to_string(lon) +
+                                        ",speed=" + std::to_string(speed) +
+                                        ",heading=" + std::to_string(heading) +
+                                        ",acceleration=" + std::to_string(acceleration) +
+                                        ",yawRate=" + std::to_string(yawRate);
 
-                // Send the data via UDP socket
-                ssize_t sent_bytes = send(udp_sockfd, veh_data.c_str(), veh_data.size(), 0);
-                if(sent_bytes < 0) {
-                    std::cerr << "[WARN] Cannot send vehicle data via UDP socket. Error: " << (errno == 0 ? "None" : strerror(errno)) << std::endl;
+                    // Send the data via UDP socket
+                    ssize_t sent_bytes = send(udp_sockfd, veh_data.c_str(), veh_data.size(), 0);
+                    if(sent_bytes < 0) {
+                        std::cerr << "[WARN] Cannot send vehicle data via UDP socket. Error: " << (errno == 0 ? "None" : strerror(errno)) << std::endl;
+                    }
                 }
             }
         }
@@ -655,7 +688,7 @@ void vehdataTxThread(std::string udp_sock_addr,
     if(terminatorFlag == true) {
         std::cerr << "[WARN] Vehicle data transmission thread terminated due to error." << std::endl;
     }
-
+    close(clockFd);
     close(udp_sockfd);
 }
 
@@ -774,10 +807,31 @@ int main (int argc, char *argv[]) {
 
     std::string log_filename_sending_GN = "";
     std::string log_filename_receiving_GN = "";
+    
+    shutdown_fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+    if(shutdown_fd < 0) {
+    perror("eventfd");
+    return EXIT_FAILURE;
+    }
+    
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = handle_sigint;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = 0;               
+    if(sigaction(SIGINT, &sa, NULL) == -1) {
+        perror("sigaction");
+        return EXIT_FAILURE;
+    }
+
+    pollfd shutMon;
+    shutMon.fd=shutdown_fd;
+	shutMon.revents=0;
+	shutMon.events=POLLIN;
 
     // Parse the command line options with the TCLAP library
     try {
-        TCLAP::CmdLine cmd("OScar: the open ETSI C-ITS implementation", ' ', "12.0");
+        TCLAP::CmdLine cmd("OScar: the open ETSI C-ITS implementation", ' ', "12.1");
 
         // TCLAP arguments: short option (can be left empty for long-only options), long option, description, is it mandatory?, default value, type indication (just a string to help the user)
         // All options should be added here in alphabetical order. Long-only options should be added after the sequence of short+long options.
@@ -1593,7 +1647,7 @@ int main (int argc, char *argv[]) {
                 << "[INFO] Waiting for the positioning provider to provide the position (a fix may not be yet available)..."
                 << std::endl;
 
-        sleep(1);
+        poll(&shutMon,1,1000);
         pos_avail_cnt++;
 
         if (pos_avail_cnt > 20) {
@@ -1687,6 +1741,7 @@ int main (int argc, char *argv[]) {
        // TODO: implement MCM priority for DCC
     }
     else {
+        delete dcc;
 	    dcc = nullptr;
     }
 
@@ -1712,13 +1767,12 @@ int main (int argc, char *argv[]) {
         GN.setLogFileReceiving(log_filename_receiving_GN);
     }
 
-    if (enable_CAM_dissemination || enable_CPM_dissemination)
-    {
+    if (enable_CAM_dissemination || enable_CPM_dissemination) {
         // GN.setStationProperties(vehicleID, ego_station_type); Already done by BTP
         GN.setVDP(vdpgpsc);
         if (enable_CAM_dissemination) {
             int cnt_CAM = 0;
-            while (true) {
+            while (!terminatorFlag) {
                 VDPGPSClient::CAM_mandatory_data_t CAMdata;
 
                 std::cout << "[INFO] VDP GPS Client test: getting GNSS data..." << std::endl;
@@ -1736,7 +1790,7 @@ int main (int argc, char *argv[]) {
 
                 std::cout << "[INFO] Waiting for VDP to provide the position (a fix may not be yet available)..." << std::endl;
 
-                sleep(1);
+                poll(&shutMon,1,1000);
                 cnt_CAM++;
             }
             GN.setMessageType(MessageId_cam);
@@ -1744,13 +1798,11 @@ int main (int argc, char *argv[]) {
         else {
             GN.setMessageType(MessageId_cpm);
         }
-    }
-    else if (enable_VAM_dissemination)
-    {
+    } else if (enable_VAM_dissemination) {
         // GN.setStationProperties(vehicleID, ego_station_type); Already done by BTP
         GN.setVRUdp(vdpgpsc);
         int vam_cnt_test=0;
-        while (true) {
+        while (!terminatorFlag) {
             VDPGPSClient::VRU_position_latlon_t pos;
 
             pos=vdpgpsc->getPedPosition();
@@ -1764,7 +1816,7 @@ int main (int argc, char *argv[]) {
 
             std::cout << "[INFO] Waiting for the VRU Data Provider to provide the position (a fix may not be yet available)..." << std::endl;
 
-            sleep(1);
+            poll(&shutMon,1,1000);
             vam_cnt_test++;
         }
         GN.setMessageType(MessageId_vam);
@@ -1962,6 +2014,7 @@ int main (int argc, char *argv[]) {
 
                 // Start the reception of V2X messages
                 mainRecvClient->startReception();
+                mainRecvClient->stopReception();
 
                 jsonsrv.stopServer();
                 logginggpsc.closeConnection();
@@ -1974,6 +2027,8 @@ int main (int argc, char *argv[]) {
     for(auto& t : txThreads) {
         t.join();
     }
+    jsonsrv.stopServer();
+    delete dcc;
 
 	terminatorFlag=true;
 	

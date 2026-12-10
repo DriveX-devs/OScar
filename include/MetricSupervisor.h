@@ -4,6 +4,8 @@
 #include <mutex>
 #include <unordered_map>
 #include <atomic>
+#include <condition_variable>
+#include <chrono>
 #include "utils.h"
 #include "CBRReader.h"
 
@@ -21,6 +23,9 @@ class MetricSupervisor {
         std::string m_log_filename;
         CBRReader m_cbr_reader;
         std::mutex m_mutex;
+         std::mutex m_stop_mutex;
+        std::condition_variable m_stop_cv;
+        bool m_stop = false;
 
         // nl80211 socket info structure to retrieve RSSI values
         nl_sock_info_t m_nl_sock_info;
@@ -44,6 +49,7 @@ class MetricSupervisor {
         std::atomic<uint64_t> m_rx_total=0;
 
         void writeLogFile();
+        bool waitOrStop(std::chrono::milliseconds delay);
 
     public:
         MetricSupervisor();
@@ -53,6 +59,7 @@ class MetricSupervisor {
         void clearTxRxMetrics();
         void setupMetricSupervisor(std::string log_filename, uint64_t time_window, std::string dissemination_interface);
         void start();
+        void stop_Supervisor();
 };
 
 #endif

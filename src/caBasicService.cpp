@@ -27,8 +27,7 @@ using std::chrono::system_clock;
   });
 
 // CABasicService constructor
-CABasicService::CABasicService()
-{
+CABasicService::CABasicService() {
   m_station_id = ULONG_MAX;
   m_stationtype = LONG_MAX;
   // m_socket_tx_fd=-1;
@@ -66,11 +65,13 @@ CABasicService::CABasicService()
   // m_lowFreqContainerEnabled = false;
   // m_specialVehContainerEnabled = false;
 
-  m_terminateFlag=false;
+  m_terminateFlag=&terminatorFlag;
+  m_clockFd = -1;
   
   // The log file is disabled by default
   m_log_filename="dis";
-  
+  m_logfile_file=nullptr;
+
   // CAM print log file - this is currently unused and kept here just for future reference
   //m_log_cam_sent="dis";
 
@@ -206,11 +207,8 @@ CABasicService::setStationType(long fixed_stationtype)
 }
 
 // Function to start the CABasicService
-void
-CABasicService::startCamDissemination()
-{
-  // Set the termination condition to false
-  m_terminateFlag=false;
+void CABasicService::startCamDissemination() {
+
 
   // Error check
   if(m_btp==nullptr) {
@@ -227,15 +225,14 @@ CABasicService::startCamDissemination()
     SCHEDULE(0,RSUDissemination);
   }
 
-  while(m_terminateFlag==false); // Disseminate CAMs
+  while(*m_terminateFlag==false); // Disseminate CAMs
 }
 
 // Function to start the CABasicService
 void
 CABasicService::startCamDissemination(int desync_ms)
 {
-  // Set the termination condition to false
-  m_terminateFlag=false;
+
 
   // Error check
   if(m_btp==nullptr) {
@@ -251,36 +248,61 @@ CABasicService::startCamDissemination(int desync_ms)
     SCHEDULE(desync_ms,RSUDissemination);
   }
 
-  while(m_terminateFlag==false); // Disseminate CAMs
+  while(*m_terminateFlag==false); // Disseminate CAMs
 }
 
 // Function to send the first vehicular CAM and start the following dissemination
-void
-CABasicService::initDissemination()
-{
+void CABasicService::initDissemination() {
   generateAndEncodeCam();
   SCHEDULE(m_T_CheckCamGen_ms,CABasicService::checkCamConditions);
+  // TODO
+  terminateDissemination();
 }
 
 // Function to send the first fixed station CAM and start the following dissemination
-void
-CABasicService::RSUDissemination()
-{
+void CABasicService::RSUDissemination() {
+  struct pollfd socketMon[2];
+
+  // The last argument of timer_fd_create should be in microseconds
+  if(timer_fd_create(socketMon[0], m_clockFd, m_RSU_GenCam_ms * 1e3) < 0) {
+    std::cerr << "[ERROR] Fatal error! Cannot create timer for the RSU CAM dissemination" << std::endl;
+    terminateDissemination();
+    return;
+  }
+  // Monitor shutdown fd
+  socketMon[1].fd=shutdown_fd;
+  socketMon[1].revents=0;
+  socketMon[1].events=POLLIN;
+
+  POLL_DEFINE_JUNK_VARIABLE();
+
   generateAndEncodeCam();
-  SCHEDULE(m_RSU_GenCam_ms,CABasicService::RSUDissemination);
+
+  while(*m_terminateFlag==false) {
+    if(poll(socketMon,2,-1)>0) {
+      if(socketMon[1].revents>0) {
+        break;
+      } else if(socketMon[0].revents>0) {
+        POLL_CLEAR_EVENT(m_clockFd);
+        generateAndEncodeCam();
+      }
+    } else if(errno!=EINTR) {
+      perror("[ERROR] RSU CAM dissemination poll() failed");
+      break;
+    }
+  }
+
+  // Close timer and set the termination flag
+  terminateDissemination();
 }
 
 // Function to check whether send a CAM or not and with which frequency
-void
-CABasicService::checkCamConditions()
-{
+void CABasicService::checkCamConditions() {
   // Initializing
   int64_t now=computeTimestampUInt64()/NANO_TO_MILLI;
   CABasicService_error_t cam_error;
   bool condition_verified;
   static bool dyn_cond_verified = false;
-  FILE* f_out = nullptr;
-  bool first = true;
   double currHead = (double)m_vdp->getHeadingValue().getValue()/10;
   std::pair<double,double> currPos = m_vdp->getCurrentPositionDbl();
   double currSpeed = m_vdp->getSpeedValue().getValue();
@@ -290,47 +312,55 @@ CABasicService::checkCamConditions()
   double speed_diff=-1;
 
   // Create a new timer to periodically check the CAM conditions, according to the standard
-  struct pollfd pollfddata;
-  int clockFd;
+  struct pollfd socketMon[2];
 
   if(m_force_20Hz_freq) {
       // Force 20 Hz CAM transmission
-      if (timer_fd_create(pollfddata, clockFd, 50 * 1e3) < 0) {
+      if (timer_fd_create(socketMon[0], m_clockFd, 50 * 1e3) < 0) {
           std::cerr << "[ERROR] Fatal error! Cannot create timer for the CAM dissemination" << std::endl;
           terminateDissemination();
           return;
       }
-  }
-  else if (m_force_10Hz_freq) {
+  } else if (m_force_10Hz_freq) {
     // Force 10 Hz CAM transmission
-      if (timer_fd_create(pollfddata, clockFd, 100 * 1e3) < 0) {
+      if (timer_fd_create(socketMon[0], m_clockFd, 100 * 1e3) < 0) {
           std::cerr << "[ERROR] Fatal error! Cannot create timer for the CAM dissemination" << std::endl;
           terminateDissemination();
           return;
       }
   } else {
     // The last argument of timer_fd_create should be in microseconds
-      if (timer_fd_create(pollfddata, clockFd, m_T_CheckCamGen_ms * 1e3) < 0) {
+      if (timer_fd_create(socketMon[0], m_clockFd, m_T_CheckCamGen_ms * 1e3) < 0) {
           std::cerr << "[ERROR] Fatal error! Cannot create timer for the CAM dissemination" << std::endl;
           terminateDissemination();
           return;
       }
   }
+  // Monitor shutdown fd
+	socketMon[1].fd=shutdown_fd;
+	socketMon[1].revents=0;
+	socketMon[1].events=POLLIN;
 
   POLL_DEFINE_JUNK_VARIABLE();
 
   // If the print on log file is enabled, create the log file
   if(m_log_filename!="dis" && m_log_filename!="") {
-    char filename[strlen(m_log_filename.c_str())+1];
-    snprintf(filename,sizeof(filename),"%s",m_log_filename.c_str());
-
-    f_out=fopen(filename,"w");
+    m_logfile_file=fopen(m_log_filename.c_str(),"w");
+    if(m_logfile_file==nullptr) {
+      perror("[ERROR] Cannot open the CAM log file");
+    }
   }
 
+	
+
   // The dissemination goes on until it is interrupted
-  while(m_terminateFlag == false) {
-    if(poll(&pollfddata,1,-1)>0) {
-      POLL_CLEAR_EVENT(clockFd);
+  while(*m_terminateFlag == false) {
+    if(poll(socketMon,2,-1)>0) {
+			if(socketMon[1].revents>0) {
+				break;
+			} else if(socketMon[0].revents>0) {
+
+      POLL_CLEAR_EVENT(m_clockFd);
 
       // Initializing
       condition_verified = false;
@@ -359,11 +389,9 @@ CABasicService::checkCamConditions()
       std::string data_vacc_ubx = "";
 
       // If no initial CAM has been triggered before checkCamConditions() has been called, throw an error
-      if(m_prev_heading == -1 || m_prev_speed == -1 || m_prev_pos.first == -DBL_MAX || m_prev_pos.second == -DBL_MAX)
-      {
+      if(m_prev_heading == -1 || m_prev_speed == -1 || m_prev_pos.first == -DBL_MAX || m_prev_pos.second == -DBL_MAX) {
         std::cerr << "Error. checkCamConditions() was called before sending any CAM and this is not allowed." << std::endl;
         terminateDissemination();
-        close(clockFd);
         break;
         //throw std::runtime_error("Error. checkCamConditions() was called before sending any CAM and this is not allowed.");
       }
@@ -627,16 +655,8 @@ CABasicService::checkCamConditions()
       goto_print:
 
       // If the print on log file is enabled
-      if(m_log_filename!="dis" && m_log_filename!="") {
-        // If the log file has not been set to append mode, then set it to append mode
-        if(first==true) {
-          char filename[strlen(m_log_filename.c_str())+1];
-          snprintf(filename,sizeof(filename),"%s",m_log_filename.c_str());
-
-          f_out=fopen(filename,"a");
-          first=false;
-        }
-
+      if(m_logfile_file!=nullptr) {
+        
         // Initializing
         long int time=duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
 
@@ -719,40 +739,20 @@ CABasicService::checkCamConditions()
         }
 
         // Print the data for the log
-        fprintf(f_out,"%s", data.c_str());
+        fprintf(m_logfile_file,"%s", data.c_str());
       }
 
       // Debug print: leave commented when releasing for testing or using for a use case
       // std::cout << "Check for m_T_GenCam_ms:" << m_T_GenCam_ms << std::endl;
 
-      // try {
-      //   SCHEDULE(m_T_CheckCamGen_ms,CABasicService::checkCamConditions);
-      //   //SCHEDULE(10,CABasicService::checkCamConditions);
-      // } catch(const std::exception &excp) {
-      //   std::cerr << "Error: cannot schedule any new CAM transmission. Reason: " << excp.what() << std::endl;
-      //   terminateDissemination();
-      // }
-
+      }
     }
   } // End of the dissemination cycle
 
-  // If the print on log file is enabled, close the file before exit
-  // This needs to be double-checked
-  if(m_log_filename!="dis" && m_log_filename!="") {
-    char filename[strlen(m_log_filename.c_str())+1];
-    snprintf(filename,sizeof(filename),"%s",m_log_filename.c_str());
-
-    f_out=fopen(filename,"a");
-    fclose(f_out);
-  }
-
-  close(clockFd);
 } // End of the checkCamConditions function
 
 // Function to generate, encode and send the CAM
-CAMGeneration_return_t
-CABasicService::generateAndEncodeCam()
-{
+CAMGeneration_return_t CABasicService::generateAndEncodeCam() {
   // Debug print: leave commented when releasing for testing or using for a use case
   //int64_t before=get_timestamp_us();
 
@@ -840,19 +840,26 @@ CABasicService::generateAndEncodeCam()
     return retval;
 }
 
-uint64_t
-CABasicService::terminateDissemination()
-{
-  if(m_terminateFlag==false) {
-    m_terminateFlag=true;
+uint64_t CABasicService::terminateDissemination() {
+  if(*m_terminateFlag==false) {
+    *m_terminateFlag=true;
   }
 
+  if(m_clockFd!=-1) {
+    close(m_clockFd);
+    m_clockFd=-1;
+  }
+
+  if(m_logfile_file!=nullptr) {
+	  fclose(m_logfile_file);
+    m_logfile_file=nullptr;
+	}
+  
   return m_cam_sent;
 }
 
 int64_t
-CABasicService::computeTimestampUInt64()
-{
+CABasicService::computeTimestampUInt64() {
   int64_t int_tstamp=0;
 
   struct timespec tv;

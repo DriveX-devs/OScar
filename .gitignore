@@ -64,3 +64,4 @@ log_da_POLITO_a_Sfinge.json
 static.json
 
 .cache/*
+.claude/

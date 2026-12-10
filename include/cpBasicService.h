@@ -30,6 +30,9 @@ typedef struct{
 
 }lastCPM_t;
 
+extern std::atomic<bool> terminatorFlag;
+extern int shutdown_fd;
+
 class CPBasicService
 {
 public:
@@ -78,7 +81,7 @@ public:
     std::string generateAndEncodeCPM();
     int64_t computeTimestampUInt64();
     std::pair<bool, std::string> checkCPMconditions(std::vector<ldmmap::LDMMap::returnedVehicleData_t>::iterator PO_data, VDPGPSClient::CPM_mandatory_data_t ego_data);
-
+    
     btp *m_btp;
 
     long m_T_CheckCpmGen_ms;
@@ -103,12 +106,14 @@ public:
 
     std::map<uint64_t, lastCPM_t> m_lastCPM;
 
-    std::atomic<bool> m_terminateFlag;
+    std::atomic<bool> *m_terminateFlag;
+    int m_clockFd;
 
     StationId_t m_station_id;
     StationType_t m_stationtype;
 
     std::string m_log_filename;
+    FILE *m_logfile_file;
 
     // Previous Cpm relevant values
     double m_prev_heading;
