@@ -62,7 +62,7 @@ namespace etsiDecoder {
 			if(m_gn->decodeGN(buffer,&gndataIndication)!= GN_OK)
 			  {
 			    std::cerr << "[WARN] [Decoder] Warning: GeoNet unable to decode a received packet." << std::endl;
-			    return ETSI_DECODED_ERROR;
+			    return ETSI_DECODER_ERROR;
 			  }
 			
 			btpError_e error = BTP.decodeBTP(gndataIndication,&btpDataIndication);
@@ -72,10 +72,10 @@ namespace etsiDecoder {
 				if (error == BTP_ERROR_CPM)
 				{
 					m_gn->writeEndRowLogRX(MessageId_cpm);
-					return ETSI_DECODED_ERROR_CPM;
+					return ETSI_DECODER_ERROR_CPM;
 				}
 				m_gn->writeEndRowLogRX(MessageId_cam);
-			    return ETSI_DECODED_ERROR;
+			    return ETSI_DECODER_ERROR;
 			  }
 			  else
 			  {
@@ -101,8 +101,7 @@ namespace etsiDecoder {
 
 				if(decode_result.code!=RC_OK || decoded_==nullptr) {
 					std::cerr << "[WARN] [Decoder] Warning: unable to decode a received CAM." << std::endl;
-					if(decoded_) free(decoded_);
-                    delete[] gndataIndication.data;
+					if(decoded_) ASN_STRUCT_FREE(asn_DEF_CAM,decoded_);
 					return ETSI_DECODER_ERROR;
 				}
 			} else if(btpDataIndication.destPort == DEN_PORT) {
@@ -119,8 +118,7 @@ namespace etsiDecoder {
 
 				if(decode_result.code!=RC_OK || decoded_==nullptr) {
 					std::cerr << "[WARN] [Decoder] Warning: unable to decode a received DENM." << std::endl;
-					if(decoded_) free(decoded_);
-                    delete[] gndataIndication.data;
+					if(decoded_) ASN_STRUCT_FREE(asn_DEF_DENM,decoded_);
 					return ETSI_DECODER_ERROR;
 				}
 			} else if(btpDataIndication.destPort == CP_PORT){
@@ -133,7 +131,6 @@ namespace etsiDecoder {
 
                 if(bool(decoded_cpm)==false) {
                     std::cerr<< "Warning: unable to decode a received CPM." << std::endl;
-                    delete[] gndataIndication.data;
                     return ETSI_DECODER_ERROR;
                 }
                 else{
@@ -150,8 +147,7 @@ namespace etsiDecoder {
 
                 if(decode_result.code!=RC_OK || decoded_==nullptr) {
                     std::cerr << "[WARN] [Decoder] Warning: unable to decode a received VAM." << std::endl;
-                    if(decoded_) free(decoded_);
-                    delete[] gndataIndication.data;
+                    if(decoded_) ASN_STRUCT_FREE(asn_DEF_VAM,decoded_);
                     return ETSI_DECODER_ERROR;
                 }
             } else if (btpDataIndication.destPort == MC_PORT)
@@ -162,13 +158,11 @@ namespace etsiDecoder {
 
                 if(decode_result.code!=RC_OK || decoded_==nullptr) {
                     std::cerr << "[WARN] [Decoder] Warning: unable to decode a received MCM." << std::endl;
-                    if(decoded_) free(decoded_);
-                    delete[] gndataIndication.data;
+                    if(decoded_) ASN_STRUCT_FREE(asn_DEF_MCM,decoded_);
                     return ETSI_DECODER_ERROR;
                 }
 			} else {
 					decoded_data.type = ETSI_DECODED_ERROR;
-                    delete[] gndataIndication.data;
 					return ETSI_DECODER_ERROR;
 				}
 		} else {
@@ -184,7 +178,7 @@ namespace etsiDecoder {
 
 					if(decode_result.code!=RC_OK || decoded_==nullptr) {
 						std::cerr << "[WARN] [Decoder] Warning: unable to decode a received CAM (no BTP/GN)." << std::endl;
-						if(decoded_) free(decoded_);
+						if(decoded_) ASN_STRUCT_FREE(asn_DEF_CAM,decoded_);
 						return ETSI_DECODER_ERROR;
 					}
 				} else if(messageID==DENM) {
@@ -194,7 +188,7 @@ namespace etsiDecoder {
 
 					if(decode_result.code!=RC_OK || decoded_==nullptr) {
 						std::cerr << "[WARN] [Decoder] Warning: unable to decode a received DENM (no BTP/GN)." << std::endl;
-						if(decoded_) free(decoded_);
+						if(decoded_) ASN_STRUCT_FREE(asn_DEF_DENM,decoded_);
 						return ETSI_DECODER_ERROR;
 					}
 				} else if(messageID==CPM) {
@@ -220,7 +214,7 @@ namespace etsiDecoder {
 
                     if(decode_result.code!=RC_OK || decoded_==nullptr) {
                         std::cerr << "[WARN] [Decoder] Warning: unable to decode a received VAM (no BTP/GN)." << std::endl;
-                        if(decoded_) free(decoded_);
+                        if(decoded_) ASN_STRUCT_FREE(asn_DEF_VAM,decoded_);
                         return ETSI_DECODER_ERROR;
                     }
                 } else if(messageID == MCM)
@@ -231,7 +225,7 @@ namespace etsiDecoder {
 
                     if(decode_result.code!=RC_OK || decoded_==nullptr) {
                         std::cerr << "[WARN] [Decoder] Warning: unable to decode a received MCM (no BTP/GN)." << std::endl;
-                        if(decoded_) free(decoded_);
+                        if(decoded_) ASN_STRUCT_FREE(asn_DEF_MCM,decoded_);
                         return ETSI_DECODER_ERROR;
                     }
 				} else {
