@@ -362,6 +362,10 @@ bool
 Security::signatureVerification (const std::string& tbsData_hex, const std::string& certificate_hex, const GNsgtrDC& signatureRS,const std::string& verifyKeyIndicator)
 {
 
+    // Initialize validSignature to false
+    // Since it is a class member, it shall never carry over the result of a previous verification
+    validSignature = false;
+
     // Convert hex string to bytes
     std::vector<unsigned char> tbsData_bytes(tbsData_hex.begin(), tbsData_hex.end());
     std::vector<unsigned char> certificate_bytes(certificate_hex.begin(), certificate_hex.end());
@@ -402,8 +406,12 @@ Security::signatureVerification (const std::string& tbsData_hex, const std::stri
     // Ensure pk_bytes size is correct for compressed public key
     if (pk_bytes.size () != 33)
     {
+        // This happens when the certificate carries a verification key which is not a compressed NIST P-256 point
+        // (e.g., x-only or uncompressed points, or other curves)
+        // Such a key is not supported here
         std::cerr << "Error: Public key size is incorrect, expected 33 bytes for compressed key"
                   << std::endl;
+        return false;
     }
 
     // Create the public key object
@@ -412,6 +420,7 @@ Security::signatureVerification (const std::string& tbsData_hex, const std::stri
     {
         std::cerr << "Error creating EC_KEY object" << std::endl;
         print_openssl_error ();
+        return false;
     }
 
     EC_POINT *pub_key_point = EC_POINT_new (EC_KEY_get0_group (ec_key));
@@ -420,6 +429,7 @@ Security::signatureVerification (const std::string& tbsData_hex, const std::stri
         std::cerr << "Error creating EC_POINT object" << std::endl;
         print_openssl_error ();
         EC_KEY_free (ec_key);
+        return false;
     }
 
     // Convert the public key from octet string (compressed form)
@@ -430,6 +440,7 @@ Security::signatureVerification (const std::string& tbsData_hex, const std::stri
         print_openssl_error ();
         EC_POINT_free (pub_key_point);
         EC_KEY_free (ec_key);
+        return false;
     }
 
     // Set the public key
@@ -439,6 +450,7 @@ Security::signatureVerification (const std::string& tbsData_hex, const std::stri
         print_openssl_error ();
         EC_POINT_free (pub_key_point);
         EC_KEY_free (ec_key);
+        return false;
     }
 
     // Create the ECDSA_SIG object
@@ -449,6 +461,7 @@ Security::signatureVerification (const std::string& tbsData_hex, const std::stri
         print_openssl_error ();
         EC_POINT_free (pub_key_point);
         EC_KEY_free (ec_key);
+        return false;
     }
 
     // Convert r and s in bignum objects
@@ -466,6 +479,7 @@ Security::signatureVerification (const std::string& tbsData_hex, const std::stri
             BN_free (r);
         if (s)
             BN_free (s);
+        return false;
     }
 
     // Setting signature through r and s values
@@ -476,6 +490,7 @@ Security::signatureVerification (const std::string& tbsData_hex, const std::stri
         ECDSA_SIG_free (signature);
         EC_POINT_free (pub_key_point);
         EC_KEY_free (ec_key);
+        return false;
     }
 
     // Verify the signature
@@ -806,6 +821,12 @@ Security::extractSecurePacket (GNDataIndication_t &dataIndication, bool &isCerti
         auto tbsDecoded =  asn1cpp::getSeqOpt (signedDataDecoded->tbsData, ToBeSignedData, &getValue_ok);
         auto payload_decoded =  asn1cpp::getSeqOpt (tbsDecoded->payload, SignedDataPayload, &getValue_ok);
         auto dataContainerDecoded = asn1cpp::getSeqOpt (payload_decoded->data, Ieee1609Dot2Data, &getValue_ok);
+        // The data field of the SignedDataPayload is optional, and without it there is no message to extract
+        // Return a failed security verification in this case
+        if (!dataContainerDecoded) {
+            std::cerr << "[ERROR] [Security] Signed data without an embedded payload. The packet is discarded." << std::endl;
+            return SECURITY_VERIFICATION_FAILED;
+        }
         secureDataPacket.content.signData.tbsData.protocol_version = asn1cpp::getField (dataContainerDecoded->protocolVersion, long);
         auto contentContainerDecoded =  asn1cpp::getSeqOpt (dataContainerDecoded->content, Ieee1609Dot2Content);
         auto present2 = asn1cpp::getField (contentContainerDecoded->present, Ieee1609Dot2Content_PR);
@@ -857,7 +878,10 @@ Security::extractSecurePacket (GNDataIndication_t &dataIndication, bool &isCerti
                     GNpsidSsp newServ;
                     newServ.psid = asn1cpp::getField (appPermDecoded->psid, unsigned long);
                     auto servicePermission = asn1cpp::getSeqOpt (appPermDecoded->ssp, ServiceSpecificPermissions, &getValue_ok);
-                    if (asn1cpp::getField (servicePermission->present, ServiceSpecificPermissions_PR) == ServiceSpecificPermissions_PR_bitmapSsp) {
+                    // The SSP is optional in PsidSsp
+                    // Hence, when it is absent (e.g., for the GN management PSID), servicePermission is empty and must not be dereferenced
+                    // Otherwise we may run the risk of causing a segmentation fault when doing servicePermission->present
+                    if (servicePermission && asn1cpp::getField (servicePermission->present, ServiceSpecificPermissions_PR) == ServiceSpecificPermissions_PR_bitmapSsp) {
                         newServ.bitmapSsp = asn1cpp::getField (servicePermission->choice.bitmapSsp, std::string);
                     } // else if( servicePermission->present == opaque or null). Never present
                     newCert.tbs.appPermissions.push_back(newServ);
@@ -901,7 +925,7 @@ Security::extractSecurePacket (GNDataIndication_t &dataIndication, bool &isCerti
 
                 // Signature part inside certificate signer
                 auto signCertDecoded = asn1cpp::getSeqOpt (certDecoded->signature, Signature, &getValue_ok);
-                if (asn1cpp::getField (signCertDecoded->present, Signature_PR) == Signature_PR_ecdsaNistP256Signature) {
+                if (signCertDecoded && asn1cpp::getField (signCertDecoded->present, Signature_PR) == Signature_PR_ecdsaNistP256Signature) {
                     auto present4 = asn1cpp::getField (signCertDecoded->choice.ecdsaNistP256Signature.rSig.present, EccP256CurvePoint_PR);
                     switch (present4) {
                         case EccP256CurvePoint_PR_x_only:
