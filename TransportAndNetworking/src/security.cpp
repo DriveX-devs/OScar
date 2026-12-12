@@ -27,6 +27,13 @@ extern "C" {
 #include "Ieee1609Dot2Content.h"
 #include "EtsiTs103097Data.h"
 #include "CertificateBase.h"
+#include "ToBeSignedData.h"
+#include "EncryptionKey.h"
+#include "BasePublicEncryptionKey.h"
+#include "PublicVerificationKey.h"
+#include "Signature.h"
+#include "EccP256CurvePoint.h"
+#include "EccP384CurvePoint.h"
 }
 
 #if defined(__GNUC__) || defined(__clang__)
@@ -770,6 +777,190 @@ Security::createSecurePacket (GNDataRequest_t dataRequest, bool &isCertificate)
     return dataRequest;
 }
 
+// Helpers used by extractSecurePacket() to build the two inputs of the hash that is checked against the signature, according
+// to IEEE Std 1609.2 (clause 5.3.1.2.2), i.e., the encoding of ToBeSignedData and the encoding of the signer's certificate.
+// The standard (clause 6.1.2 of the 2022 edition) requires these encodings to be the "canonical" ones, which differ from the
+// transmitted ones only in the form of some elliptic curve points
+// The received bytes are thus used as they are when they are already canonical, as re-encoding the decoded structures
+// may produce different bytes (e.g., a different extension addition presence bitmap, when the
+// sender is based on another version of the ASN.1 definitions), and only the non-canonical structures are re-encoded.
+// Known limitation: a structure that is both non-canonical and encoded by the sender with a different layout of the
+// extension additions cannot be reproduced by re-encoding it, and it thus fails the verification
+
+// This method returns the size, in bytes, of the OER encoding of a value of type "def" located at the beginning of "data"
+// It returns 0 if no value of that type can be decoded
+size_t
+Security::oerEncodingSize (asn_TYPE_descriptor_t *def, const unsigned char *data, size_t size)
+{
+    void *decoded = nullptr;
+    asn_dec_rval_t rval = oer_decode (0, def, &decoded, data, size);
+    ASN_STRUCT_FREE (*def, decoded);
+
+    return rval.code == RC_OK ? rval.consumed : 0;
+}
+
+// We have two elliptic curve point types with the same alternatives, but with different names
+// Indeed, the ASN.1 compiler generates two separate C types for curve points
+// The canonicalization logic is identical for both, so canonicalizeEccPoint() is written once as a template
+template <> struct Security::EccPointTraits<EccP256CurvePoint_t> {
+    static constexpr EccP256CurvePoint_PR x_only = EccP256CurvePoint_PR_x_only;
+    static constexpr EccP256CurvePoint_PR compressed_y_0 = EccP256CurvePoint_PR_compressed_y_0;
+    static constexpr EccP256CurvePoint_PR compressed_y_1 = EccP256CurvePoint_PR_compressed_y_1;
+    static constexpr EccP256CurvePoint_PR uncompressed = EccP256CurvePoint_PR_uncompressedP256;
+    static asn_TYPE_descriptor_t &descriptor () { return asn_DEF_EccP256CurvePoint; }
+    static OCTET_STRING_t &x (EccP256CurvePoint_t &point) { return point.choice.uncompressedP256.x; }
+    static OCTET_STRING_t &y (EccP256CurvePoint_t &point) { return point.choice.uncompressedP256.y; }
+};
+
+template <> struct Security::EccPointTraits<EccP384CurvePoint_t> {
+    static constexpr EccP384CurvePoint_PR x_only = EccP384CurvePoint_PR_x_only;
+    static constexpr EccP384CurvePoint_PR compressed_y_0 = EccP384CurvePoint_PR_compressed_y_0;
+    static constexpr EccP384CurvePoint_PR compressed_y_1 = EccP384CurvePoint_PR_compressed_y_1;
+    static constexpr EccP384CurvePoint_PR uncompressed = EccP384CurvePoint_PR_uncompressedP384;
+    static asn_TYPE_descriptor_t &descriptor () { return asn_DEF_EccP384CurvePoint; }
+    static OCTET_STRING_t &x (EccP384CurvePoint_t &point) { return point.choice.uncompressedP384.x; }
+    static OCTET_STRING_t &y (EccP384CurvePoint_t &point) { return point.choice.uncompressedP384.y; }
+};
+
+// This method converts an elliptic curve point to its canonical form: compressed (compressed-y-0 or compressed-y-1) for the public
+// keys and the reconstruction values, x-only (xOnly = true) for the r value of an ECDSA signature
+// It returns true if the point has been modified, false if it was already canonical or if it cannot be converted
+// (i.e., an x-only public key, for which y is unknown, or the "fill" alternative)
+template <typename PointT>
+bool
+Security::canonicalizeEccPoint (PointT &point, bool xOnly)
+{
+    using traits = EccPointTraits<PointT>;
+    const OCTET_STRING_t *x = nullptr;
+    bool yIsOdd = false;
+
+    if (point.present == traits::uncompressed) {
+        const OCTET_STRING_t &y = traits::y (point);
+        if (y.buf == nullptr || y.size <= 0) {
+            return false;
+        }
+        x = &traits::x (point);
+        // The compressed form keeps only the least significant bit of y
+        yIsOdd = (y.buf[y.size - 1] & 0x01) != 0;
+    } else if (xOnly && point.present == traits::compressed_y_0) {
+        x = &point.choice.compressed_y_0;
+    } else if (xOnly && point.present == traits::compressed_y_1) {
+        x = &point.choice.compressed_y_1;
+    } else {
+        return false;
+    }
+
+    if (x->buf == nullptr || x->size <= 0) {
+        return false;
+    }
+
+    // Copy x before releasing the current alternative of the ASN.1 CHOICE, then store it in the canonical alternative
+    std::string xBytes (reinterpret_cast<const char *> (x->buf), x->size);
+    ASN_STRUCT_RESET (traits::descriptor (), &point);
+
+    OCTET_STRING_t *canonical;
+    if (xOnly) {
+        point.present = traits::x_only;
+        canonical = &point.choice.x_only;
+    } else if (yIsOdd) {
+        point.present = traits::compressed_y_1;
+        canonical = &point.choice.compressed_y_1;
+    } else {
+        point.present = traits::compressed_y_0;
+        canonical = &point.choice.compressed_y_0;
+    }
+    OCTET_STRING_fromBuf (canonical, xBytes.data (), static_cast<int> (xBytes.size ()));
+
+    return true;
+}
+
+bool
+Security::canonicalizeEncryptionKey (BasePublicEncryptionKey_t &key)
+{
+    switch (key.present) {
+        case BasePublicEncryptionKey_PR_eciesNistP256:
+            return canonicalizeEccPoint (key.choice.eciesNistP256, false);
+        case BasePublicEncryptionKey_PR_eciesBrainpoolP256r1:
+            return canonicalizeEccPoint (key.choice.eciesBrainpoolP256r1, false);
+        default:
+            return false;
+    }
+}
+
+// Canonicalization of ToBeSignedData (IEEE Std 1609.2, clause 6.3.9): if the HeaderInfo contains a public encryption
+// key, its elliptic curve point is in compressed form. The fields after the extension marker are not canonicalized.
+// It returns true if the structure has been modified, i.e., if the received encoding was not the canonical one
+bool
+Security::canonicalizeToBeSignedData (ToBeSignedData_t &tbsData)
+{
+    EncryptionKey_t *encryptionKey = tbsData.headerInfo.encryptionKey;
+
+    if (encryptionKey != nullptr && encryptionKey->present == EncryptionKey_PR_public) {
+        return canonicalizeEncryptionKey (encryptionKey->choice.Public.publicKey);
+    }
+
+    return false;
+}
+
+// Canonicalization of a certificate (IEEE Std 1609.2, clauses 6.4.3 and 6.4.8): all the elliptic curve points of
+// ToBeSignedCertificate (encryption key, verification key or reconstruction value) are in compressed form, and the
+// r value of the ECDSA signature of the certificate is in x-only form
+// It returns true if the structure has been modified, i.e., if the received encoding was not the canonical one
+bool
+Security::canonicalizeCertificate (CertificateBase_t &certificate)
+{
+    bool modified = false;
+
+    if (certificate.toBeSigned.encryptionKey != nullptr) {
+        modified |= canonicalizeEncryptionKey (certificate.toBeSigned.encryptionKey->publicKey);
+    }
+
+    VerificationKeyIndicator_t &keyIndicator = certificate.toBeSigned.verifyKeyIndicator;
+    if (keyIndicator.present == VerificationKeyIndicator_PR_verificationKey) {
+        PublicVerificationKey_t &key = keyIndicator.choice.verificationKey;
+        switch (key.present) {
+            case PublicVerificationKey_PR_ecdsaNistP256:
+                modified |= canonicalizeEccPoint (key.choice.ecdsaNistP256, false);
+                break;
+            case PublicVerificationKey_PR_ecdsaBrainpoolP256r1:
+                modified |= canonicalizeEccPoint (key.choice.ecdsaBrainpoolP256r1, false);
+                break;
+            case PublicVerificationKey_PR_ecdsaBrainpoolP384r1:
+                modified |= canonicalizeEccPoint (key.choice.ecdsaBrainpoolP384r1, false);
+                break;
+            case PublicVerificationKey_PR_ecdsaNistP384:
+                modified |= canonicalizeEccPoint (key.choice.ecdsaNistP384, false);
+                break;
+            default:
+                break;
+        }
+    } else if (keyIndicator.present == VerificationKeyIndicator_PR_reconstructionValue) {
+        modified |= canonicalizeEccPoint (keyIndicator.choice.reconstructionValue, false);
+    }
+
+    if (certificate.signature != nullptr) {
+        Signature_t &signature = *certificate.signature;
+        switch (signature.present) {
+            case Signature_PR_ecdsaNistP256Signature:
+                modified |= canonicalizeEccPoint (signature.choice.ecdsaNistP256Signature.rSig, true);
+                break;
+            case Signature_PR_ecdsaBrainpoolP256r1Signature:
+                modified |= canonicalizeEccPoint (signature.choice.ecdsaBrainpoolP256r1Signature.rSig, true);
+                break;
+            case Signature_PR_ecdsaBrainpoolP384r1Signature:
+                modified |= canonicalizeEccPoint (signature.choice.ecdsaBrainpoolP384r1Signature.rSig, true);
+                break;
+            case Signature_PR_ecdsaNistP384Signature:
+                modified |= canonicalizeEccPoint (signature.choice.ecdsaNistP384Signature.rSig, true);
+                break;
+            default:
+                break;
+        }
+    }
+
+    return modified;
+}
+
 Security::Security_error_t
 Security::extractSecurePacket (GNDataIndication_t &dataIndication, bool &isCertificate) {
 
@@ -819,6 +1010,16 @@ Security::extractSecurePacket (GNDataIndication_t &dataIndication, bool &isCerti
         secureDataPacket.content.signData.hashId = asn1cpp::getField (signedDataDecoded->hashId, long);
         // Second signed data field, TBSDATA, inside there is another Ieee1609Dot2Data container with unsercuredData present.
         auto tbsDecoded =  asn1cpp::getSeqOpt (signedDataDecoded->tbsData, ToBeSignedData, &getValue_ok);
+        // Locate the received encoding of tbsData, which is one of the two inputs of the hash to be verified
+        // It starts after the first three bytes of the Ieee1609Dot2Data: protocolVersion (one byte), the tag of the
+        // content CHOICE (one byte) and hashId, i.e., the first field of SignedData (one byte)
+        const unsigned char *rxData = reinterpret_cast<const unsigned char *> (packetContent.data ());
+        const size_t tbsOffset = 3;
+        const size_t tbsSize = sizeB > tbsOffset ? oerEncodingSize (&asn_DEF_ToBeSignedData, rxData + tbsOffset, sizeB - tbsOffset) : 0;
+        if (tbsSize == 0) {
+            std::cerr << "[ERROR] [Security] Unable to locate the signed data in the received packet. The packet is discarded." << std::endl;
+            return SECURITY_VERIFICATION_FAILED;
+        }
         auto payload_decoded =  asn1cpp::getSeqOpt (tbsDecoded->payload, SignedDataPayload, &getValue_ok);
         auto dataContainerDecoded = asn1cpp::getSeqOpt (payload_decoded->data, Ieee1609Dot2Data, &getValue_ok);
         // The data field of the SignedDataPayload is optional, and without it there is no message to extract
@@ -832,6 +1033,11 @@ Security::extractSecurePacket (GNDataIndication_t &dataIndication, bool &isCerti
         auto present2 = asn1cpp::getField (contentContainerDecoded->present, Ieee1609Dot2Content_PR);
         if (present2 == Ieee1609Dot2Content_PR_unsecuredData) {
             secureDataPacket.content.signData.tbsData.unsecureData = asn1cpp::getField (contentContainerDecoded->choice.unsecuredData, std::string);
+        } else if (present2 == Ieee1609Dot2Content_PR_signedData) {
+            // A signed payload should be canonicalized too before being hashed (IEEE Std 1609.2-2022, clause 6.1.2)
+            // This is not supported, and no ITS message is expected to be carried in this way
+            std::cerr << "[ERROR] [Security] Signed data carrying other signed data is not supported. The packet is discarded." << std::endl;
+            return SECURITY_VERIFICATION_FAILED;
         }
         // else if( present2 == ??) Is it needed? Never present
         secureDataPacket.content.signData.tbsData.headerInfo_psid = asn1cpp::getField (tbsDecoded->headerInfo.psid, unsigned long);
@@ -846,6 +1052,15 @@ Security::extractSecurePacket (GNDataIndication_t &dataIndication, bool &isCerti
         } else if (present3 == SignerIdentifier_PR_certificate) {
             isCertificate = true;
             std::string verificationKey;
+            // Locate the received encoding of the first certificate. The signer follows tbsData and it is encoded as:
+            // the tag of the SignerIdentifier CHOICE (one byte), the number of certificates (one byte with the size of
+            // the quantity field, followed by the quantity field itself), and then the certificates, one after the other
+            size_t certOffset = tbsOffset + tbsSize + 1;
+            if (certOffset >= sizeB || rxData[certOffset] == 0 || rxData[certOffset] > 4) {
+                std::cerr << "[ERROR] [Security] Unable to locate the certificate in the received packet. The packet is discarded." << std::endl;
+                return SECURITY_VERIFICATION_FAILED;
+            }
+            certOffset += 1 + rxData[certOffset];
             //There is always only one certificate, but to be sure a for is implemented.
             int size = asn1cpp::sequenceof::getSize(signedDataDecoded->signer.choice.certificate);
             for (int i = 0; i < size; i++) {
@@ -952,7 +1167,20 @@ Security::extractSecurePacket (GNDataIndication_t &dataIndication, bool &isCerti
                 } // else if(signCertDecoded->present == etc...). Never present
                 secureDataPacket.content.signData.signerId.certificate.push_back(newCert);
 
-                std::string certHex = asn1cpp::oer::encode (certDecoded);
+                // Encoding of the certificate used as input for the hash to be verified: the received bytes if they
+                // are already the canonical encoding, the encoding of the canonicalized certificate otherwise
+                const size_t certSize = certOffset < sizeB ? oerEncodingSize (&asn_DEF_CertificateBase, rxData + certOffset, sizeB - certOffset) : 0;
+                if (certSize == 0) {
+                    std::cerr << "[ERROR] [Security] Unable to locate the certificate in the received packet. The packet is discarded." << std::endl;
+                    return SECURITY_VERIFICATION_FAILED;
+                }
+                std::string certHex;
+                if (canonicalizeCertificate (*certDecoded)) {
+                    certHex = asn1cpp::oer::encode (certDecoded);
+                } else {
+                    certHex = packetContent.substr (certOffset, certSize);
+                }
+                certOffset += certSize;
                 std::pair<std::string, std::string> pair = std::make_pair (verificationKey,certHex);
                 uint64_t timestamp = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::high_resolution_clock::now().time_since_epoch()).count();
                 m_receivedCertificates[timestamp] = pair;
@@ -989,7 +1217,14 @@ Security::extractSecurePacket (GNDataIndication_t &dataIndication, bool &isCerti
             secureDataPacket.content.signData.signature.sSig = asn1cpp::getField (signedDataDecoded->signature.choice.ecdsaNistP256Signature.sSig, std::string);
         }
 
-        std::string tbs_hex = asn1cpp::oer::encode(tbsDecoded);
+        // Encoding of tbsData used as input for the hash to be verified: the received bytes if they are already
+        // the canonical encoding, the encoding of the canonicalized tbsData otherwise
+        std::string tbs_hex;
+        if (canonicalizeToBeSignedData (*tbsDecoded)) {
+            tbs_hex = asn1cpp::oer::encode (tbsDecoded);
+        } else {
+            tbs_hex = packetContent.substr (tbsOffset, tbsSize);
+        }
         if (m_receivedCertificates.empty()) {
             std::cerr << "[INFO] No certificate received" << std::endl;
             return SECURITY_VERIFICATION_FAILED;

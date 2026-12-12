@@ -23,6 +23,9 @@
 
 extern "C" {
 #include "CAM.h"
+#include "CertificateBase.h"
+#include "ToBeSignedData.h"
+#include "BasePublicEncryptionKey.h"
 }
 
 /**
@@ -163,6 +166,15 @@ private:
   EC_KEY* loadECKeyFromFile(const std::string &private_key_file, const std::string &public_key_file);
   void recoverECKeyPair();
   uint64_t getCurrentTimestamp();
+
+  // Helpers used by extractSecurePacket() to build the canonical encodings that are hashed when verifying a signature
+  // They do not use the state of the Security object, and they are therefore declared as static
+  template <typename PointT> struct EccPointTraits;
+  static size_t oerEncodingSize(asn_TYPE_descriptor_t *def, const unsigned char *data, size_t size);
+  template <typename PointT> static bool canonicalizeEccPoint(PointT &point, bool xOnly);
+  static bool canonicalizeEncryptionKey(BasePublicEncryptionKey_t &key);
+  static bool canonicalizeToBeSignedData(ToBeSignedData_t &tbsData);
+  static bool canonicalizeCertificate(CertificateBase_t &certificate);
 
   //EventId m_eventCleaner;
 
