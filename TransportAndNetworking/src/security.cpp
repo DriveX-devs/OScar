@@ -580,16 +580,17 @@ Security::createSecurePacket (GNDataRequest_t dataRequest, bool &isCertificate)
     asn1cpp::setField (dataContentPayload->choice.unsecuredData,   packetContent);    asn1cpp::setField (dataPayload->content, dataContentPayload);
     asn1cpp::setField (signPayload->data, dataPayload);
     asn1cpp::setField (tbs->payload, signPayload);
+
     switch(m_messageType){
-        case 1:
+        case MessageId_cam:
             m_psid = 36;
             asn1cpp::setField (tbs->headerInfo.psid, m_psid);
             break;
-        case 2:
+        case MessageId_cpm:
             m_psid = 639; // not supported yet by AA
             asn1cpp::setField (tbs->headerInfo.psid, m_psid);
             break;
-        case 3:
+        case MessageId_vam:
             m_psid = 638; // not supported yet by AA, not sure if 639 is correct, VAM is VRU Awareness basic service?
             asn1cpp::setField (tbs->headerInfo.psid, m_psid);
             break;

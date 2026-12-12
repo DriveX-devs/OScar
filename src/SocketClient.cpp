@@ -354,8 +354,8 @@ SocketClient::manageMessage(uint8_t *message_bin_buf,size_t bufsize) {
 						fprintf(m_logfile_file,"[LOG - DATABASE UPDATE (Client %s)] Message discarded (data is too old). Rx = %lu, Stored = %lu, Gap = %lld\n",
 							m_client_id.c_str(),
 							gn_timestamp,retveh.vehData.gnTimestamp,gap);
-						return;
 					}
+					return;
 				}
 			}
 		}
@@ -583,8 +583,8 @@ SocketClient::manageMessage(uint8_t *message_bin_buf,size_t bufsize) {
 						fprintf(m_logfile_file,"[LOG - DATABASE UPDATE (Client %s)] Message discarded (data is too old). Rx = %lu, Stored = %lu, Gap = %lld\n",
 							m_client_id.c_str(),
 							gn_timestamp,retveh.vehData.gnTimestamp,gap);
-						return;
 					}
+					return;
 				}
 			}
 		}
@@ -813,8 +813,8 @@ SocketClient::manageMessage(uint8_t *message_bin_buf,size_t bufsize) {
                                     fprintf(m_logfile_file,"[LOG - DATABASE UPDATE (Client %s)] Message discarded (data is too old). Rx = %lu, Stored = %lu, Gap = %lld\n",
                                             m_client_id.c_str(),
                                             gn_timestamp,retveh.vehData.gnTimestamp,gap);
-                                    return;
                                 }
+                                return;
                             }
                         }
                     }
