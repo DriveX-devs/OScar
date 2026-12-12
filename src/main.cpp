@@ -1739,10 +1739,6 @@ int main (int argc, char *argv[]) {
                 sleep(1);
                 cnt_CAM++;
             }
-            GN.setMessageType(MessageId_cam);
-        }
-        else {
-            GN.setMessageType(MessageId_cpm);
         }
     }
     else if (enable_VAM_dissemination)
@@ -1767,7 +1763,6 @@ int main (int argc, char *argv[]) {
             sleep(1);
             vam_cnt_test++;
         }
-        GN.setMessageType(MessageId_vam);
     }
 
     if (enable_security && (&atManager) != nullptr) {

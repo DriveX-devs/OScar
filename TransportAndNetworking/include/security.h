@@ -23,6 +23,7 @@
 
 extern "C" {
 #include "CAM.h"
+#include "MessageId.h"
 #include "CertificateBase.h"
 #include "ToBeSignedData.h"
 #include "BasePublicEncryptionKey.h"
@@ -133,7 +134,8 @@ public:
     std::string s;
   }GNsignMaterial;
 
-  GNDataRequest_t createSecurePacket(GNDataRequest_t dataRequest, bool &isCertificate);
+  // messageId is the type of the message being secured (e.g., MessageId_cam), from which the PSID is selected
+  GNDataRequest_t createSecurePacket(GNDataRequest_t dataRequest, bool &isCertificate, MessageId_t messageId);
   Security_error_t extractSecurePacket(GNDataIndication_t &dataIndication, bool &isCertificate);
 
 
@@ -146,7 +148,6 @@ public:
   virtual ~Security();
 
     void setATmanager(ATManager *atm){m_atmanager = atm;};
-    void setMessageType(int type){m_messageType = type;}
 
 
 
@@ -189,8 +190,6 @@ private:
 
 
   // Ieee1609Dot2Data fields
-  int m_messageType;
-
   long m_protocolVersion;
   long m_hashId;
   unsigned long m_psid;

@@ -45,7 +45,7 @@ asn_TYPE_member_t asn_MBR_ThreeDLocation_1[] = {
 	{ ATF_NOFLAGS, 0, offsetof(struct ThreeDLocation, elevation),
 		(ASN_TAG_CLASS_CONTEXT | (2 << 2)),
 		-1,	/* IMPLICIT tag at current level */
-		&asn_DEF_Elevation,
+		&asn_DEF_Ieee1609Dot2Elevation,	/* Manually modified - see ThreeDLocation.h */
 		0,
 		{
 #if !defined(ASN_DISABLE_OER_SUPPORT)

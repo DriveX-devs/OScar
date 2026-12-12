@@ -54,7 +54,6 @@ Security::Security ()
     //m_eventCleaner = Simulator::Schedule(MilliSeconds (1000),&Security::mapCleaner,this);
     m_atmanager = nullptr;
     m_ecKey = nullptr;
-    m_messageType = 0;
     m_protocolVersion = 3;
     m_hashId = HashAlgorithm_sha256;
     m_generationTime = 0;
@@ -548,7 +547,7 @@ std::string Security::to_hex(const std::string& input) {
 
 
 GNDataRequest_t
-Security::createSecurePacket (GNDataRequest_t dataRequest, bool &isCertificate)
+Security::createSecurePacket (GNDataRequest_t dataRequest, bool &isCertificate, MessageId_t messageId)
 {
 
     auto ieeeData = asn1cpp::makeSeq (Ieee1609Dot2Data);
@@ -581,9 +580,14 @@ Security::createSecurePacket (GNDataRequest_t dataRequest, bool &isCertificate)
     asn1cpp::setField (signPayload->data, dataPayload);
     asn1cpp::setField (tbs->payload, signPayload);
 
-    switch(m_messageType){
+    // The PSID depends on the type of the message being secured
+    switch(messageId){
         case MessageId_cam:
             m_psid = 36;
+            asn1cpp::setField (tbs->headerInfo.psid, m_psid);
+            break;
+        case MessageId_denm:
+            m_psid = 37;
             asn1cpp::setField (tbs->headerInfo.psid, m_psid);
             break;
         case MessageId_cpm:
@@ -595,6 +599,9 @@ Security::createSecurePacket (GNDataRequest_t dataRequest, bool &isCertificate)
             asn1cpp::setField (tbs->headerInfo.psid, m_psid);
             break;
         default:
+            // No PSID is supported yet for the other message types
+            // Hence, we force a PSID = 0 to avoid that the PSID of a previous message is wrongfully reused
+            m_psid = 0;
             break;
     }
     asn1cpp::setField (tbs->headerInfo.psid, m_psid);

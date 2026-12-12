@@ -80,9 +80,7 @@ class GeoNet {
 		void closeUDPsocket();
         void setSecurity(bool security){
             enableSecurity = security;
-            m_security.setMessageType(m_messageType);
         }
-        void setMessageType(int type){m_messageType = type; m_security.setMessageType(type);}
 		void setATmanager(ATManager *atm){m_atmanager = atm;};
 
 
@@ -110,7 +108,7 @@ class GeoNet {
 			int32_t lon;
 		} extralatlon_t;
 
-		GNDataConfirm_t sendSHB(GNDataRequest_t dataRequest,commonHeader commonHeader,basicHeader basicHeader,GNlpv_t longPV);
+		GNDataConfirm_t sendSHB(GNDataRequest_t dataRequest,commonHeader commonHeader,basicHeader basicHeader,GNlpv_t longPV,MessageId_t message_id);
 		GNDataConfirm_t sendGBC(GNDataRequest_t dataRequest,commonHeader commonHeader, basicHeader basicHeader,GNlpv_t longPV);
 		GNDataIndication_t* processSHB(GNDataIndication_t* dataIndication);
 		GNDataIndication_t* processGBC(GNDataIndication_t* dataIndication, uint8_t shape);
@@ -131,7 +129,6 @@ class GeoNet {
 
         bool enableSecurity;
 		bool isCertificate;
-		int m_messageType;
 
 
         FILE* f_out = nullptr; // Log file pointer

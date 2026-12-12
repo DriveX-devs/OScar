@@ -1,6 +1,7 @@
 //
 // Created by Carlos Mateo Risma Carletti on 06/05/21.
 // Updated by Francesco Raviglione in November 2021
+// Further updated for bug fixes in December 2026
 //
 
 #include <iostream>
@@ -40,7 +41,6 @@ GeoNet::GeoNet()
 	m_seqNumber = 0;
     enableSecurity = false;
     isCertificate = false;
-    m_messageType = 0;
 	// m_GNAddress = GNAddress(); Should be already initialized to all zeros
 
 	m_RSU_epv_set=false;
@@ -394,7 +394,7 @@ GeoNet::sendGN (GNDataRequest_t dataRequest, int priority, MessageId_t message_i
 			break;
 
 		case TSB:
-			if(commonHeader.GetHeaderSubType () == 0) dataConfirm = sendSHB (dataRequest,commonHeader,basicHeader,longPV);
+			if(commonHeader.GetHeaderSubType () == 0) dataConfirm = sendSHB (dataRequest,commonHeader,basicHeader,longPV,message_id);
 			break;
 
 		default:
@@ -461,7 +461,7 @@ void GeoNet::attachSendFromDCCQueue()
                 dataConfirm = this->sendGBC(dataRequest, ch, bh, longPV);
                 break;
             case TSB:
-                if(ch.GetHeaderSubType () == 0) dataConfirm = this->sendSHB(dataRequest, ch, bh, longPV);
+                if(ch.GetHeaderSubType () == 0) dataConfirm = this->sendSHB(dataRequest, ch, bh, longPV, message_id);
                 break;
             default:
                 std::cerr << "GeoNet: unsupported GNType in DCC callback." << std::endl;
@@ -576,7 +576,7 @@ GeoNet::decodeGN(unsigned char *packet, GNDataIndication_t* dataIndication)
 }
 
 GNDataConfirm_t
-GeoNet::sendSHB (GNDataRequest_t dataRequest,commonHeader commonHeader,basicHeader basicHeader,GNlpv_t longPV) {
+GeoNet::sendSHB (GNDataRequest_t dataRequest,commonHeader commonHeader,basicHeader basicHeader,GNlpv_t longPV,MessageId_t message_id) {
 	shbHeader header;
 
 	//1) Create SHB GN-PDU with SHB header setting according to ETSI EN 302 636-4-1 [10.3.10.2]
@@ -626,7 +626,7 @@ GeoNet::sendSHB (GNDataRequest_t dataRequest,commonHeader commonHeader,basicHead
             fprintf(f_out, "[ENCODE] Start time: %ld us, ", start_us);
         }
 		m_security.setATmanager(m_atmanager);
-        dataRequest = m_security.createSecurePacket (dataRequest, isCertificate);
+        dataRequest = m_security.createSecurePacket (dataRequest, isCertificate, message_id);
 
         long int end_us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::high_resolution_clock::now().time_since_epoch()).count();
         long int diff_us = end_us - start_us;
