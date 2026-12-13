@@ -15,8 +15,11 @@ extern "C" {
     #include "CollectivePerceptionMessage.h"
 }
 
-#define ETSI_DECODER_OK 	0
-#define ETSI_DECODER_ERROR 	1
+// Return values of decoderFrontend::decodeEtsi()
+// These are not to be confused with the etsiDecodedType_e values (ETSI_DECODED_*), which describe the type of the decoded message
+#define ETSI_DECODER_OK 0
+#define ETSI_DECODER_ERROR 1
+#define ETSI_DECODER_ERROR_CPM 2
 
 // Defined as "named enum" (see named_enums.h)
 // Only the supported message types should be listed here

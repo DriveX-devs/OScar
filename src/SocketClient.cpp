@@ -43,6 +43,34 @@ SocketClient::manage_LowfreqContainer(void *decoded_cam_void,uint32_t stationID)
 	lowFreqContainerManager(decoded_cam,stationID);
 }
 
+// Free the current message allocated by the decoder (etsiDecodedData_t::decoded_msg), using the asn1c descriptor matching its type
+// CPMs are not managed here, as they are stored in etsiDecodedData_t::decoded_cpm (asn1cpp::Seq), which automatically manages its own memory
+static void freeDecodedMessage(etsiDecoder::etsiDecodedData_t *decodedData) {
+	switch(decodedData->type) {
+		case etsiDecoder::ETSI_DECODED_CAM:
+		case etsiDecoder::ETSI_DECODED_CAM_NOGN:
+			ASN_STRUCT_FREE(asn_DEF_CAM,decodedData->decoded_msg);
+			break;
+		case etsiDecoder::ETSI_DECODED_DENM:
+		case etsiDecoder::ETSI_DECODED_DENM_NOGN:
+			ASN_STRUCT_FREE(asn_DEF_DENM,decodedData->decoded_msg);
+			break;
+		case etsiDecoder::ETSI_DECODED_VAM:
+		case etsiDecoder::ETSI_DECODED_VAM_NOGN:
+			ASN_STRUCT_FREE(asn_DEF_VAM,decodedData->decoded_msg);
+			break;
+		case etsiDecoder::ETSI_DECODED_MCM:
+		case etsiDecoder::ETSI_DECODED_MCM_NOGN:
+			ASN_STRUCT_FREE(asn_DEF_MCM,decodedData->decoded_msg);
+			break;
+		default:
+			// Nothing to free: decoded_msg is not set for the other message types
+			return;
+	}
+
+	decodedData->decoded_msg=nullptr;
+}
+
 inline bool compare_mac(uint8_t mac_a[6],uint8_t mac_b[6]) {
 	return (mac_a[0]==mac_b[0] && 
 		mac_a[1]==mac_b[1] && 
@@ -230,7 +258,7 @@ void SocketClient::manageMessage(uint8_t *message_bin_buf,size_t bufsize) {
 	// m_decodeFrontend.setPrintPacket(true); // <- uncomment to print the bytes of each received message. Should be used for debug only, and should be kept disabled when deploying the S-LDM.
 	int error = m_decodeFrontend.decodeEtsi(message_bin_buf, bufsize, decodedData, etsiDecoder::decoderFrontend::MSGTYPE_AUTO);
 	if(error != ETSI_DECODER_OK) {
-		if (error == etsiDecoder::ETSI_DECODED_ERROR_CPM)
+		if (error == ETSI_DECODER_ERROR_CPM)
 		{
 			if(m_met_sup_ptr!=nullptr) {
 				m_met_sup_ptr->signalReceivedPacket(MessageId_cpm);
@@ -248,6 +276,12 @@ void SocketClient::manageMessage(uint8_t *message_bin_buf,size_t bufsize) {
 
         return;
 	}
+
+	// From now on, decodedData owns a decoded message, which must be freed exactly once before leaving this function
+	// This guard takes care of that on every exit path, including the early returns and the messages which are decoded
+	// but then not processed (e.g., DENMs and MCMs when their decoding is disabled)
+	// Therefore, you shall not manually free up messages below!
+	std::unique_ptr<etsiDecoder::etsiDecodedData_t,void (*)(etsiDecoder::etsiDecodedData_t *)> decodedMsgGuard(&decodedData,freeDecodedMessage);
 
 	if(m_logfile_name!="") {
 		af=get_timestamp_ns();
@@ -327,8 +361,8 @@ void SocketClient::manageMessage(uint8_t *message_bin_buf,size_t bufsize) {
 						fprintf(m_logfile_file,"[LOG - DATABASE UPDATE (Client %s)] Message discarded (data is too old). Rx = %lu, Stored = %lu, Gap = %lld\n",
 							m_client_id.c_str(),
 							gn_timestamp,retveh.vehData.gnTimestamp,gap);
-						return;
 					}
+					return;
 				}
 			}
 		}
@@ -507,8 +541,6 @@ void SocketClient::manageMessage(uint8_t *message_bin_buf,size_t bufsize) {
 			} else {
 				printf("\n");
 			}
-
-			ASN_STRUCT_FREE(asn_DEF_DENM,decoded_denm);
 		}
 	} else if(decodedData.type == etsiDecoder::ETSI_DECODED_VAM || decodedData.type == etsiDecoder::ETSI_DECODED_VAM_NOGN) {
 		VAM_t *decoded_vam = (VAM_t *) decodedData.decoded_msg;
@@ -558,8 +590,8 @@ void SocketClient::manageMessage(uint8_t *message_bin_buf,size_t bufsize) {
 						fprintf(m_logfile_file,"[LOG - DATABASE UPDATE (Client %s)] Message discarded (data is too old). Rx = %lu, Stored = %lu, Gap = %lld\n",
 							m_client_id.c_str(),
 							gn_timestamp,retveh.vehData.gnTimestamp,gap);
-						return;
 					}
+					return;
 				}
 			}
 		}
@@ -637,8 +669,6 @@ void SocketClient::manageMessage(uint8_t *message_bin_buf,size_t bufsize) {
 		if(db_retval!=ldmmap::LDMMap::LDMMAP_OK && db_retval!=ldmmap::LDMMap::LDMMAP_UPDATED) {
 			std::cerr << "Warning! Insert on the database for VRU " << (int) stationID << "failed!" << std::endl;
 		}
-		
-		ASN_STRUCT_FREE(asn_DEF_VAM,decoded_vam);
 	} else if(decodedData.type == etsiDecoder::ETSI_DECODED_CPM || decodedData.type == etsiDecoder::ETSI_DECODED_CPM_NOGN)   {
         uint64_t fromStationID;
 
@@ -790,8 +820,8 @@ void SocketClient::manageMessage(uint8_t *message_bin_buf,size_t bufsize) {
                                     fprintf(m_logfile_file,"[LOG - DATABASE UPDATE (Client %s)] Message discarded (data is too old). Rx = %lu, Stored = %lu, Gap = %lld\n",
                                             m_client_id.c_str(),
                                             gn_timestamp,retveh.vehData.gnTimestamp,gap);
-                                    return;
                                 }
+                                return;
                             }
                         }
                     }
@@ -907,8 +937,6 @@ void SocketClient::manageMessage(uint8_t *message_bin_buf,size_t bufsize) {
 		if(m_json_server != nullptr) {
 			m_json_server->createJSONFromMCM(decoded_mcm);
 		}
-
-		ASN_STRUCT_FREE(asn_DEF_MCM, decoded_mcm);
 	} else {
 		std::cerr << "[WARN] Warning! Only CAM, CPM and VAM messages (and, optionally, DENMs and MCMs) are supported for the time being!" << std::endl;
 		return;

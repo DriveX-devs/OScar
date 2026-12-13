@@ -1006,9 +1006,36 @@ ECResponse::GNcertificateDC ECResponse::getECResponse()
       ECres.certificate.tbs.cracaId = asn1cpp::getField(certDecoded->toBeSigned.cracaId, std::string);
       ECres.certificate.tbs.crlSeries = asn1cpp::getField(certDecoded->toBeSigned.crlSeries, uint16_t);
       ECres.certificate.tbs.validityPeriod_start = asn1cpp::getField(certDecoded->toBeSigned.validityPeriod.start, uint32_t);
-      if (asn1cpp::getField(certDecoded->toBeSigned.validityPeriod.duration.present, Duration_PR) == Duration_PR_hours)
+      // Store the validity duration of the EC in seconds, no matter the unit the EA used to express it
+      // A duration of 0 is kept if the unit is not recognized, so that the EC is considered as not valid and a new one is requested
+      ECres.certificate.tbs.validityPeriod_duration = 0;
+
+      switch (asn1cpp::getField(certDecoded->toBeSigned.validityPeriod.duration.present, Duration_PR))
       {
-        ECres.certificate.tbs.validityPeriod_duration = asn1cpp::getField(certDecoded->toBeSigned.validityPeriod.duration.choice.hours, long);
+        case Duration_PR_microseconds:
+          ECres.certificate.tbs.validityPeriod_duration = asn1cpp::getField(certDecoded->toBeSigned.validityPeriod.duration.choice.microseconds,long)/1000000;
+          break;
+        case Duration_PR_milliseconds:
+          ECres.certificate.tbs.validityPeriod_duration = asn1cpp::getField(certDecoded->toBeSigned.validityPeriod.duration.choice.milliseconds,long)/1000;
+          break;
+        case Duration_PR_seconds:
+          ECres.certificate.tbs.validityPeriod_duration = asn1cpp::getField(certDecoded->toBeSigned.validityPeriod.duration.choice.seconds,long);
+          break;
+        case Duration_PR_minutes:
+          ECres.certificate.tbs.validityPeriod_duration = asn1cpp::getField(certDecoded->toBeSigned.validityPeriod.duration.choice.minutes,long)*60;
+          break;
+        case Duration_PR_hours:
+          ECres.certificate.tbs.validityPeriod_duration = asn1cpp::getField(certDecoded->toBeSigned.validityPeriod.duration.choice.hours,long)*3600;
+          break;
+        case Duration_PR_sixtyHours:
+          ECres.certificate.tbs.validityPeriod_duration = asn1cpp::getField(certDecoded->toBeSigned.validityPeriod.duration.choice.sixtyHours,long)*216000;
+          break;
+        case Duration_PR_years:
+          // According to IEEE Std 1609.2-2022, clause 6.4.16, "A year is considered to be 31556952 s, which is the average number of seconds in a year"
+          ECres.certificate.tbs.validityPeriod_duration = asn1cpp::getField(certDecoded->toBeSigned.validityPeriod.duration.choice.years,long)*31556952;
+          break;
+        default:
+          break;
       }
       int size2 = asn1cpp::sequenceof::getSize(certDecoded->toBeSigned.appPermissions);
       for (int j = 0; j < size2; j++)

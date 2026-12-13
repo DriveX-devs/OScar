@@ -23,6 +23,10 @@
 
 extern "C" {
 #include "CAM.h"
+#include "MessageId.h"
+#include "CertificateBase.h"
+#include "ToBeSignedData.h"
+#include "BasePublicEncryptionKey.h"
 }
 
 /**
@@ -130,7 +134,8 @@ public:
     std::string s;
   }GNsignMaterial;
 
-  GNDataRequest_t createSecurePacket(GNDataRequest_t dataRequest, bool &isCertificate);
+  // messageId is the type of the message being secured (e.g., MessageId_cam), from which the PSID is selected
+  GNDataRequest_t createSecurePacket(GNDataRequest_t dataRequest, bool &isCertificate, MessageId_t messageId);
   Security_error_t extractSecurePacket(GNDataIndication_t &dataIndication, bool &isCertificate);
 
 
@@ -143,7 +148,6 @@ public:
   virtual ~Security();
 
     void setATmanager(ATManager *atm){m_atmanager = atm;};
-    void setMessageType(int type){m_messageType = type;}
 
 
 
@@ -164,6 +168,15 @@ private:
   void recoverECKeyPair();
   uint64_t getCurrentTimestamp();
 
+  // Helpers used by extractSecurePacket() to build the canonical encodings that are hashed when verifying a signature
+  // They do not use the state of the Security object, and they are therefore declared as static
+  template <typename PointT> struct EccPointTraits;
+  static size_t oerEncodingSize(asn_TYPE_descriptor_t *def, const unsigned char *data, size_t size);
+  template <typename PointT> static bool canonicalizeEccPoint(PointT &point, bool xOnly);
+  static bool canonicalizeEncryptionKey(BasePublicEncryptionKey_t &key);
+  static bool canonicalizeToBeSignedData(ToBeSignedData_t &tbsData);
+  static bool canonicalizeCertificate(CertificateBase_t &certificate);
+
   //EventId m_eventCleaner;
 
   EC_KEY *m_ecKey;
@@ -177,8 +190,6 @@ private:
 
 
   // Ieee1609Dot2Data fields
-  int m_messageType;
-
   long m_protocolVersion;
   long m_hashId;
   unsigned long m_psid;

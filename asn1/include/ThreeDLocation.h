@@ -14,7 +14,8 @@
 /* Including external dependencies */
 #include "Latitude.h"
 #include "Longitude.h"
-#include "Elevation.h"
+/* Manually modified since the IEEE 1609.2 "Elevation" (Uint16) differs from the DSRC one provided by Elevation.h */
+#include "Ieee1609Dot2Elevation.h"
 #include "constr_SEQUENCE.h"
 
 #ifdef __cplusplus
@@ -25,7 +26,7 @@ extern "C" {
 typedef struct ThreeDLocation {
 	Latitude_t	 latitude;
 	Longitude_t	 longitude;
-	Elevation_t	 elevation;
+	Ieee1609Dot2Elevation_t	 elevation;
 	
 	/* Context for parsing across buffer boundaries */
 	asn_struct_ctx_t _asn_ctx;

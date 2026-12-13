@@ -1316,9 +1316,10 @@ bool ECManager::manageRequest() {
             return false;
         }
 
-        // conversion of duration in years to seconds
+        // getCurrentTimestamp32() returns a timestamp in seconds, and the validity duration of the EC is already expressed in seconds 
+        // (see ECResponse::getECResponse()), therefore, they can be directly compared
         if (EC.tbs.validityPeriod_start <= getCurrentTimestamp32() &&
-            getCurrentTimestamp32() <= EC.tbs.validityPeriod_start + EC.tbs.validityPeriod_duration * 31557600) {
+            getCurrentTimestamp32() <= EC.tbs.validityPeriod_start + EC.tbs.validityPeriod_duration) {
             std::cout << "[INFO] EC is valid" << std::endl;
             return true;
         } else {

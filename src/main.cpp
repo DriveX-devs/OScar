@@ -1793,10 +1793,6 @@ int main (int argc, char *argv[]) {
                 poll(&shutMon,1,1000);
                 cnt_CAM++;
             }
-            GN.setMessageType(MessageId_cam);
-        }
-        else {
-            GN.setMessageType(MessageId_cpm);
         }
     } else if (enable_VAM_dissemination) {
         // GN.setStationProperties(vehicleID, ego_station_type); Already done by BTP
@@ -1819,7 +1815,6 @@ int main (int argc, char *argv[]) {
             poll(&shutMon,1,1000);
             vam_cnt_test++;
         }
-        GN.setMessageType(MessageId_vam);
     }
 
     if (enable_security && (&atManager) != nullptr) {
