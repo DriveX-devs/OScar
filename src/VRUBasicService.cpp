@@ -602,6 +602,13 @@ void VRUBasicService::checkVamConditions(){
           }
         }
           
+        // A VAM has been now transmitted
+        // Therefore, the ITS-S which are now inside the safe distances are not "new" anymore and
+        // can be stored inside m_safe_dist_reported, which is the set of ITS-S which have already been reported in a VAM
+        if(condition_verified) {
+          m_safe_dist_reported = m_safe_dist_inside;
+        }
+
         // Create data for the log print in case of VAM redundancy mitigation
         data_vamredmit = "[REDUNDANCY MITIGATION] numSkipVAMsForRedMitMax="+std::to_string(m_N_GenVam_max_red)+" numSkipVAMsForRedMit="+std::to_string(m_N_GenVam_red)+" TimestampLastVAMGen="+std::to_string(lastVamGen)+" TimeIntervalSinceLastVAMGen="+std::to_string(time_difference)+"\n";
           
@@ -631,42 +638,6 @@ void VRUBasicService::checkVamConditions(){
             } else {
               data="[VAM] VAM sent\n";
               sent="true";
-              std::cerr << "Cannot generate VAM. Error code: " << std::to_string(vam_error) << std::endl;
-            }
-          }
-        } else{
-          m_N_GenVam_red++;
-          vamredmit_verified = true;
-        }
-    	}
-    		
-    	// A VAM has been now transmitted
-      // Therefore, the ITS-S which are now inside the safe distances are not "new" anymore and
-      // can be stored inside m_safe_dist_reported, which is the set of ITS-S which have already been reported in a VAM
-    	if(condition_verified) {
-    		m_safe_dist_reported = m_safe_dist_inside;
-    	}
-
-    	// Create data for the log print in case of VAM redundancy mitigation
-    	data_vamredmit = "[REDUNDANCY MITIGATION] numSkipVAMsForRedMitMax="+std::to_string(m_N_GenVam_max_red)+" numSkipVAMsForRedMit="+std::to_string(m_N_GenVam_red)+" TimestampLastVAMGen="+std::to_string(lastVamGen)+" TimeIntervalSinceLastVAMGen="+std::to_string(time_difference)+"\n";
-    		
-      goto_print:
-
-    	if(m_log_filename!="dis" && m_log_filename!=""){
-    		// If the log file has not been set to append mode, then set it to append mode
-        if(first==true) {
-          char filename[strlen(m_log_filename.c_str())+1];
-          snprintf(filename,sizeof(filename),"%s",m_log_filename.c_str());
-
-          f_out=fopen(filename,"a");
-          first=false;
-        }
-        		
-        // Initializing
-        long int time=duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
-
-        std::string data="";
-        std::string sent="false";
 
               if(head_diff > m_head_th || head_diff < -m_head_th) {
                 motivation="heading";
