@@ -35,6 +35,7 @@ DCC();
 
 void setupDCC(unsigned long long dcc_interval, std::string modality, std::string dissemination_interface, float cbr_target, float tolerance=0.01, bool verbose=false, int queue_length=0, int max_lifetime=100, std::string log_file="", std::string profile_DCC="etsi");
 void startDCC();
+void stopDCC();
 void reactiveDCC();
 void adaptiveDCC();
 float getTonpp();
@@ -111,6 +112,11 @@ void adaptiveDCCCheckCBR();
 void DCCcheckCBRG();
 void checkQueue();
 
+bool waitOrStop(std::chrono::milliseconds delay);
+  
+std::mutex m_stop_mutex;
+std::condition_variable m_stop_cv;
+
 unsigned long long m_dcc_interval = 0;
 std::string m_dissemination_interface;
 bool m_verbose;
@@ -175,6 +181,7 @@ double m_cumulative_time_dp3 = 0;
 
 bool m_first_send = true;
 bool m_stop_thread = false;
+bool m_stop = false;
 std::thread m_check_queue_thread;
 std::mutex m_check_queue_mutex;
 std::condition_variable m_check_queue_cv;

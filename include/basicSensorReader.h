@@ -7,6 +7,9 @@
 #include "gpsc.h"
 #include "dbcReader.h"
 
+extern std::atomic<bool> terminatorFlag;
+extern int shutdown_fd;
+
 class BasicSensorReader
 {
 public:
@@ -18,22 +21,16 @@ public:
         NOT_DEFINED = 4,
     }classification_t;
 
-    BasicSensorReader(std::string interface, ldmmap::LDMMap* ldm, VDPGPSClient* gpsc, int vehicleID){
-        m_interface = interface;
-        m_LDM = ldm;
-        m_gpsc_ptr = gpsc;
-        m_stationID = vehicleID;
-        m_enable_classification = false;
-        m_verbose = false;
-        m_can_db_info_set = false;}
+    BasicSensorReader(std::string interface, ldmmap::LDMMap* ldm, VDPGPSClient* gpsc, int vehicleID);
+    ~BasicSensorReader();
     bool startReader();
-    bool stopReader();
+    void stopReader();
     void setLDMmap(ldmmap::LDMMap* ldm){m_LDM = ldm;}
     std::string getInterface(){return m_interface;}
     ldmmap::LDMMap* getLDMmap(){return m_LDM;}
     VDPGPSClient* getGPSClient(){return m_gpsc_ptr;}
     void readerLoop();
-    bool getThreadRunning(){return m_thread_running;}
+    bool getThreadRunning(){return !*m_stopthread;}
     int getCanSocket(){return m_can_socket;}
     int getStationID(){return m_stationID;}
     void setEnableClassification(bool enable){m_enable_classification = enable;}
@@ -50,9 +47,7 @@ private:
     int m_stationID;
 
     int m_can_socket = -1;
-    pthread_t m_tid = -1;
-    std::atomic<bool> m_thread_running = false;
-    std::thread m_thread;
+    std::atomic<bool> *m_stopthread;
 
     bool m_enable_classification = false;
     bool m_verbose = false;

@@ -27,8 +27,7 @@ using std::chrono::system_clock;
     fcn(); \
   });
 
-CPBasicService::CPBasicService()
-{
+CPBasicService::CPBasicService() {
     m_station_id = ULONG_MAX;
     m_stationtype = LONG_MAX;
     m_btp = NULL;
@@ -58,8 +57,12 @@ CPBasicService::CPBasicService()
 
     m_cpm_sent=0;
 
+    m_terminateFlag=&terminatorFlag;
+    m_clockFd=-1;
+
     // The log file is disabled by default
     m_log_filename="cps_dis";
+    m_logfile_file=nullptr;
 
     // CAM print log file - this is currently unused and kept here just for future reference
     //m_log_cam_sent="dis";
@@ -76,86 +79,73 @@ CPBasicService::CPBasicService()
     m_met_sup_ptr = nullptr;
 }
 
-void
-CPBasicService::setStationID(unsigned long fixed_stationid)
-{
+void CPBasicService::setStationID(unsigned long fixed_stationid) {
     m_station_id=fixed_stationid;
     m_btp->setStationID(fixed_stationid);
 }
 
-void
-CPBasicService::setStationType(long fixed_stationtype)
-{
+void CPBasicService::setStationType(long fixed_stationtype) {
     m_stationtype=fixed_stationtype;
     m_btp->setStationType(fixed_stationtype);
 }
 
 void
-CPBasicService::setStationProperties(unsigned long fixed_stationid,long fixed_stationtype)
-{
+CPBasicService::setStationProperties(unsigned long fixed_stationid,long fixed_stationtype) {
     m_station_id=fixed_stationid;
     m_stationtype=fixed_stationtype;
 }
 
 
-void
-CPBasicService::initDissemination() {
-    // Set the termination condition to false
-    m_terminateFlag=false;
-    FILE* f_out=nullptr;
-
+void CPBasicService::initDissemination() {
     // Error check
     if (m_btp == nullptr) {
-        fprintf(stderr, "Error: no BTP object has been set. The CAM dissemination will not start.\n");
+        fprintf(stderr, "Error: no BTP object has been set. The CPM dissemination will not start.\n");
         return;
     }
     //generateAndEncodeCPM();
 
-    // Create a new timer to periodically check the CAM conditions, according to the standard
-    struct pollfd pollfddata;
-    int clockFd;
+    // Create a new timer to periodically check the CPM conditions, according to the standard
+    struct pollfd socketMon[2];
+
     // The last argument of timer_fd_create should be in microseconds
-    if(timer_fd_create(pollfddata, clockFd, m_T_CheckCpmGen_ms*1e3)<0) {
-        std::cerr << "[ERROR] Fatal error! Cannot create timer for the CAM dissemination" << std::endl;
+    if(timer_fd_create(socketMon[0], m_clockFd, m_T_CheckCpmGen_ms * 1e3) < 0) {
+        std::cerr << "[ERROR] Fatal error! Cannot create timer for the RSU CPM dissemination" << std::endl;
         terminateDissemination();
         return;
     }
-    
+    // Monitor shutdown fd
+    socketMon[1].fd=shutdown_fd;
+    socketMon[1].revents=0;
+    socketMon[1].events=POLLIN;
+
     POLL_DEFINE_JUNK_VARIABLE();
 
     // If the print on log file is enabled, create the log file
     if(m_log_filename!="cps_dis" && m_log_filename!="") {
-        char filename[strlen(m_log_filename.c_str())+1];
-        snprintf(filename,sizeof(filename),"%s",m_log_filename.c_str());
-
-        f_out=fopen(filename,"w");
+        m_logfile_file=fopen(m_log_filename.c_str(),"w");
+        if(m_logfile_file==nullptr) {
+            perror("[ERROR] Cannot open the CPM log file");
+        }
     }
 
-    while (m_terminateFlag == false)
-    {
-        if(poll(&pollfddata,1,-1)>0) {
-            POLL_CLEAR_EVENT(clockFd);
-            std::string log_data;
-            log_data = generateAndEncodeCPM();
-            if(f_out!=nullptr) {
-                fprintf(f_out,"%s",log_data.c_str());
+    while (*m_terminateFlag == false){
+         if(poll(socketMon,2,-1)>0) {
+            if(socketMon[1].revents>0) {
+                break;
+            } else if(socketMon[0].revents>0) {
+                POLL_CLEAR_EVENT(m_clockFd);
+                std::string log_data=generateAndEncodeCPM();
+                if(m_logfile_file!=nullptr) {
+                    fprintf(m_logfile_file,"%s",log_data.c_str());
+                }
             }
         }
     }
-    if(m_log_filename!="dis" && m_log_filename!="") {
-        char filename[strlen(m_log_filename.c_str())+1];
-        snprintf(filename,sizeof(filename),"%s",m_log_filename.c_str());
-
-        f_out=fopen(filename,"a");
-        fclose(f_out);
-    }
-
-    close(clockFd);
+    // Close timer and log file, and set the termination flag
+    terminateDissemination();
 }
 
-std::string
-CPBasicService::generateAndEncodeCPM()
-{
+std::string CPBasicService::generateAndEncodeCPM() {
     VDPGPSClient::CPM_mandatory_data_t cpm_mandatory_data;
 
     BTPDataRequest_t dataRequest = {};
@@ -519,17 +509,25 @@ CPBasicService::generateAndEncodeCPM()
     return retdata;
 }
 
-uint64_t
-CPBasicService::terminateDissemination()
-{
-    if(m_terminateFlag==false) {
-        m_terminateFlag=true;
+uint64_t CPBasicService::terminateDissemination() {
+    if(*m_terminateFlag==false) {
+        *m_terminateFlag=true;
     }
+
+    if(m_clockFd!=-1) {
+        close(m_clockFd);
+        m_clockFd=-1;
+    }
+
+    if(m_logfile_file!=nullptr) {
+	    fclose(m_logfile_file);
+        m_logfile_file=nullptr;
+	}
+
     return m_cpm_sent;
 }
-int64_t
-CPBasicService::computeTimestampUInt64()
-{
+
+int64_t CPBasicService::computeTimestampUInt64() {
     int64_t int_tstamp=0;
 
     struct timespec tv;
