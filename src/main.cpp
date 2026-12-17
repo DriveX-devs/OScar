@@ -52,8 +52,10 @@
 #include "DCC.h"
 #include "MetricSupervisor.h"
 
-#define DB_CLEANER_INTERVAL_SECONDS 5
-#define DB_DELETE_OLDER_THAN_SECONDS 2 // This value should NEVER be set greater than (5-DB_CLEANER_INTERVAL_SECONDS/60) minutes or (300-DB_CLEANER_INTERVAL_SECONDS) seconds - doing so may break the database age check functionality!
+// LDM garbage collection parameters (both can be set from command line)
+// db_delete_older_than_sec should NEVER be set greater than (300-db_cleaner_interval_sec) seconds - doing so may break the database age check functionality!
+double db_cleaner_interval_sec = 5.0; // Interval at which the DB cleaner thread runs
+double db_delete_older_than_sec = 2.0; // The entries not updated for more than this time are removed
 
 #define INVALID_LONLAT -DBL_MAX
 #define GNSS_DEFAULT_PORT 3000
@@ -235,9 +237,9 @@ void *DBcleaner_callback(void *arg) {
     struct pollfd fdMon[2];
 	int clockFd;
 
-	std::cout << "[INFO] Database cleaner started. The DB will be garbage collected every " << DB_CLEANER_INTERVAL_SECONDS << " seconds." << std::endl;
+	std::cout << "[INFO] Database cleaner started. The DB will be garbage collected every " << db_cleaner_interval_sec << " seconds." << std::endl;
 
-	if(timer_fd_create(fdMon[0], clockFd, DB_CLEANER_INTERVAL_SECONDS*1e6)<0) {
+	if(timer_fd_create(fdMon[0], clockFd, db_cleaner_interval_sec*1e6)<0) {
 		std::cerr << "[ERROR] Fatal error! Cannot create timer for the DB cleaner thread!" << std::endl;
 		terminatorFlag = true;
 		pthread_exit(nullptr);
@@ -268,7 +270,7 @@ void *DBcleaner_callback(void *arg) {
 			// ---- These operations will be performed periodically ----
 
             // Beware! This function may be called with a nullptr as globVehVizPtr if the reception is enabled but the HMI is disabled; clearVisualizerObject() must handle this case!
-			db_ptr->deleteOlderThanAndExecute(DB_DELETE_OLDER_THAN_SECONDS*1e3,clearVisualizerObject,static_cast<void *>(globVehVizPtr));
+			db_ptr->deleteOlderThanAndExecute(db_delete_older_than_sec*1e3,clearVisualizerObject,static_cast<void *>(globVehVizPtr));
 
 			// --------
             }
@@ -929,6 +931,16 @@ int main (int argc, char *argv[]) {
                                                 "unsigned integer");
         cmd.add(VRUIDArg);
 
+        TCLAP::ValueArg<double> LDMCleanerIntervalArg("", "ldm-cleaner-interval",
+                                                      "Interval, in seconds, at which the stale entries are removed from the LDM. Default: 5.",
+                                                      false, 5.0, "double");
+        cmd.add(LDMCleanerIntervalArg);
+
+        TCLAP::ValueArg<double> LDMDeleteOlderThanArg("", "ldm-delete-older-than",
+                                                      "The entries not updated for more than this time, in seconds, are removed from the LDM. Default: 2.",
+                                                      false, 2.0, "double");
+        cmd.add(LDMDeleteOlderThanArg);
+
         TCLAP::ValueArg<std::string> LogfileReception("R", "log-file-Reception",
                                                       "Print on file the data retrieved from CAM/VAM/DENM reception. Default: (disabled).",
                                                       false, "dis", "string");
@@ -1217,6 +1229,13 @@ int main (int argc, char *argv[]) {
 
         vehicleID = VehicleIDArg.getValue();
         VRUID = VRUIDArg.getValue();
+        db_cleaner_interval_sec = LDMCleanerIntervalArg.getValue();
+        db_delete_older_than_sec = LDMDeleteOlderThanArg.getValue();
+
+        if (db_cleaner_interval_sec <= 0 || db_delete_older_than_sec <= 0 || db_delete_older_than_sec > 300 - db_cleaner_interval_sec) {
+            std::cerr << "[ERROR] Invalid LDM cleaning parameters: both must be positive and --ldm-delete-older-than cannot exceed (300 - --ldm-cleaner-interval) seconds." << std::endl;
+            return 1;
+        }
 
         enable_CAM_dissemination = CAMsDissArg.getValue();
         CAMs_priority = CAMsPriority.getValue();
