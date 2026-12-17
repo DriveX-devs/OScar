@@ -722,6 +722,10 @@ int main (int argc, char *argv[]) {
     bool enable_CAM_dissemination = false;
     int CAMs_priority = 0;
     bool enable_VAM_dissemination = false;
+    bool enable_TIP = false;
+    bool TIP_increase_only = false;
+    std::string tip_model = "exp";
+    std::string log_filename_TIP = "dis";
     int VAMs_priority = 0;
     bool enable_CPM_dissemination = false;
     int CPMs_priority = 0;
@@ -961,6 +965,20 @@ int main (int argc, char *argv[]) {
 
         TCLAP::SwitchArg VAMsDissArg("V", "enable-VAMs-dissemination", "Enable the dissemination of VAMs", false);
         cmd.add(VAMsDissArg);
+
+        TCLAP::SwitchArg EnableTIPArg("", "enable-TIP", "Enable the VAM triggering condition based on the Trajectory Interception Probability (TIP) and the transmission of the TIPs inside the VAMs. Reception must be enabled too.", false);
+        cmd.add(EnableTIPArg);
+
+        TCLAP::SwitchArg TIPIncreaseOnlyArg("", "TIP-increase-only", "Trigger VAMs only when the TIP increases (by default, both increases and decreases of at least 10% trigger a VAM).", false);
+        cmd.add(TIPIncreaseOnlyArg);
+
+        TCLAP::ValueArg<std::string> TIPModelArg("", "tip-model", "TIP probability model: exp, gaus, discrete-exp, log, sigmoid or cpa. Default: exp.",
+                                                 false, "exp", "string");
+        cmd.add(TIPModelArg);
+
+        TCLAP::ValueArg<std::string> LogfileTIP("", "log-file-TIP", "Print on file (CSV) all the TIP evaluations. Default: (disabled).",
+                                                false, "dis", "string");
+        cmd.add(LogfileTIP);
 
         TCLAP::ValueArg<int> VAMsPriority("", "VAMs-priority", "Set the queue priority for VAMs (DCC), values come from 0 (highest priority) to 3 (lowest priority). Default: 0 (highest).",
                                      false, 0, "integer");
@@ -1203,6 +1221,19 @@ int main (int argc, char *argv[]) {
         enable_CAM_dissemination = CAMsDissArg.getValue();
         CAMs_priority = CAMsPriority.getValue();
         enable_VAM_dissemination = VAMsDissArg.getValue();
+        enable_TIP = EnableTIPArg.getValue();
+        TIP_increase_only = TIPIncreaseOnlyArg.getValue();
+        tip_model = TIPModelArg.getValue();
+        log_filename_TIP = LogfileTIP.getValue();
+
+        if (tip_model != "exp" && tip_model != "gaus" && tip_model != "discrete-exp" && tip_model != "log" && tip_model != "sigmoid" && tip_model != "cpa") {
+            std::cerr << "[ERROR] Invalid TIP model '" << tip_model << "'. Valid models are: exp, gaus, discrete-exp, log, sigmoid, cpa." << std::endl;
+            return 1;
+        }
+        if (enable_TIP && tip_model == "sigmoid" && !tip_sigmoid_available()) {
+            std::cerr << "[ERROR] The sigmoid TIP model requires OScar to be compiled with the Boost headers (Boost.Geometry), which were not found at build time." << std::endl;
+            return 1;
+        }
         VAMs_priority = VAMsPriority.getValue();
         enable_CPM_dissemination = CPMsDissArg.getValue();
         CPMs_priority = CPMsPriority.getValue();
@@ -1701,6 +1732,12 @@ int main (int argc, char *argv[]) {
 
     VRUBasicService vrubs;
     VRUBasicService* vrubs_ptr = &vrubs;
+    if(enable_TIP) {
+        vrubs.setUseTIP();
+        vrubs.setTIPDecrease(!TIP_increase_only);
+        vrubs.setModality(tip_model);
+        vrubs.setTIPLogFile(log_filename_TIP);
+    }
     if(enable_metric_supervisor) {
         vrubs_ptr->setMetricSupervisor(&metric_supervisor);
     }

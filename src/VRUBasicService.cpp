@@ -33,6 +33,32 @@ using std::chrono::system_clock;
 static const double PI_CONST = 3.1415926535897932384626433832795028841971693993751058209;
 #define VRUDP_HEADING_UNAVAILABLE -DBL_MAX
 
+// TIP probability models
+double tip_exponential(double t2c, double t2c_min, double k) {
+    double exp_term = std::exp(-k * (t2c - t2c_min));
+    return std::min(1.0, exp_term);
+}
+
+double tip_gaussian(double ttc, double sigma) {
+    double numerator = -(ttc * ttc);
+    double denominator = 2.0 * (sigma * sigma);
+    return std::exp(numerator / denominator);
+}
+
+double tip_logarithmic(double ttc, double ttc_min, double ttc_max, bool discrete) {
+    constexpr double growthrate = 0.5;
+    constexpr double intervals = 10.0;
+    const double scaled = std::clamp((ttc - ttc_min) / (ttc_max - ttc_min), 0.0, 1.0);
+    const double x = std::log1p(scaled * std::expm1(growthrate * intervals)) / growthrate;
+    const double level = discrete ? std::floor(x + 1e-12) : x;
+    return std::clamp(1.0 - level / intervals, 0.0, 1.0);
+}
+
+double tip_sigmoid(double rt, double slope, double midpoint)
+{
+  return 1.0 / (1.0 + std::exp(slope*(rt-midpoint)));
+}
+
 // VRU Basic Service constructor
 VRUBasicService::VRUBasicService(){
   m_station_id = ULONG_MAX;
@@ -346,6 +372,17 @@ void VRUBasicService::checkVamConditions(){
       perror("[ERROR] Cannot open the VAM log file");
     }
   }
+
+  // If the TIP is enabled and the print on the TIP log file is requested, create the file (one row per evaluated station)
+  if(m_use_tip && m_tip_log_filename!="dis" && m_tip_log_filename!="") {
+    m_tip_logfile_file=fopen(m_tip_log_filename.c_str(),"w");
+    if(m_tip_logfile_file==nullptr) {
+      perror("[ERROR] Cannot open the TIP log file");
+    } else {
+      fprintf(m_tip_logfile_file,"timestamp_ms,station_ID,remote_station_ID,remote_is_vehicle,ttc_s,stc_m,tip,rt_s,"
+                                 "age_s,ego_lat,ego_lon,ego_speed,ego_heading,remote_lat,remote_lon,remote_speed,remote_heading\n");
+    }
+  }
   
   // The dissemination goes on until it is interrupted
   while(*m_terminateFlag == false) {
@@ -362,6 +399,7 @@ void VRUBasicService::checkVamConditions(){
         std::string data_pos="";
         std::string data_speed="";
         std::string data_safed="";
+        std::string data_tip="";
         std::string data_vamredmit="";
         std::string data_time="";
             
@@ -570,6 +608,45 @@ void VRUBasicService::checkVamConditions(){
           }
         }
           
+        /* 1e)
+        * The difference between the current estimated trajectory interception probability with vehicle(s) or other VRU(s)
+        * and the one lastly reported in a VAM exceeds minTrajectoryInterceptionProbChangeThreshold
+        */
+        if (m_use_tip) {
+          updateTIPs();
+          cleanTIPMap(static_cast<double>(now));
+          searchFirstEightTIPs();
+          if (m_tip_array.empty()) {
+            data_tip = "[TIP] No TIPs found in the TIP map that require a VAM to be sent\n";
+          } else {
+            data_tip = "[TIP] TIPs found in the TIP map that require a VAM to be sent:";
+            for (const auto& entry : m_tip_array) {
+              data_tip += " StationID=" + std::to_string(std::get<0>(entry)) + " TIP=" + std::to_string(std::get<1>(entry)) + ";";
+            }
+            data_tip += "\n";
+            if (!condition_verified && !vamredmit_verified) {
+              if (!redundancy_mitigation && (m_N_GenVam_red==0 || m_N_GenVam_red==m_N_GenVam_max_red)) {
+                if (m_T_next_dcc == -1 || now - lastVamGen >= m_T_next_dcc) {
+                  m_N_GenVam_red = 0;
+
+                  m_trigg_cond = TIP_TRIGGER;
+                  vam_error = generateAndEncodeVam ();
+                  if(vam_error==VAM_NO_ERROR)
+                  {
+                    condition_verified = true;
+                    m_tip_sent++;
+                  } else {
+                    std::cerr << "Cannot generate VAM. Error code: " << std::to_string(vam_error) << std::endl;
+                  }
+                }
+              } else {
+                m_N_GenVam_red++;
+                vamredmit_verified = true;
+              }
+            }
+          }
+        }
+
         /* 2)
         * The time elapsed since the last VAM generation is equal to or greater than T_GenVam
         */
@@ -682,6 +759,13 @@ void VRUBasicService::checkVamConditions(){
                 numConditions++;
               }
 
+              if(m_tip_array.size() > 0) {
+                motivation="TIP";
+                joint=joint+"TI";
+                num_VAMs_sent=std::to_string(m_tip_sent);
+                numConditions++;
+              }
+
               if(abs(time_difference - m_T_GenVam_ms) <= 10 || (m_T_GenVam_ms - time_difference) <= 0 ) {
                 motivation="time";
                 joint=joint+"T";
@@ -704,6 +788,9 @@ void VRUBasicService::checkVamConditions(){
                 if(joint=="DT") {
                   motivation="safe_distances";
                 }
+                if(joint=="TIT") {
+                  motivation="TIP";
+                }
               }
 
               if(condition_verified && strlen(motivation.c_str())==0) {
@@ -720,7 +807,7 @@ void VRUBasicService::checkVamConditions(){
 
           // Create the data for the log print
           data+="[LOG] Timestamp="+std::to_string(time)+" VAMSent="+sent+" Motivation="+motivation+" NUMVAMsSent="+num_VAMs_sent+" HeadDiff="+std::to_string(head_diff)+" PosDiff="+std::to_string(pos_diff)+" SpeedDiff="+std::to_string(speed_diff)+" TimeDiff="+std::to_string(time_difference)+"\n";
-          data=data+data_head+data_pos+data_speed+data_safed+data_time+data_vamredmit+"\n";
+          data=data+data_head+data_pos+data_speed+data_safed+data_tip+data_time+data_vamredmit+"\n";
 
           // Print the data for the log
           fprintf(m_logfile_file,"%s", data.c_str());
@@ -773,6 +860,13 @@ VRUBasicService::generateAndEncodeVam(){
 
   int64_t now;
 
+  // Refresh the selection of the TIPs to be reported before every VAM construction
+  if (m_use_tip) {
+    updateTIPs();
+    cleanTIPMap(static_cast<double>(computeTimestampUInt64()/NANO_TO_MILLI));
+    searchFirstEightTIPs();
+  }
+
   /* Collect data for mandatory containers */
   auto vam = asn1cpp::makeSeq(VAM);
 
@@ -824,6 +918,27 @@ VRUBasicService::generateAndEncodeVam(){
   m_prev_speed = m_VRUdp->getPedSpeedValue ();
   m_prev_heading = m_VRUdp->getPedHeadingValue ();
 
+  /* Fill the VRU Motion Prediction Container with the Trajectory Interception Indications (ETSI TS 103 300-3, clause 7.3.6) */
+  std::vector<std::tuple<uint64_t, double>> reported_tips;
+  if (m_tip_array.size() > 0) {
+    auto TIP_container = asn1cpp::makeSeq (VruMotionPredictionContainer);
+    auto TIPs = asn1cpp::makeSeq (SequenceOfTrajectoryInterceptionIndication);
+    for (auto it = m_tip_array.begin(); it != m_tip_array.end(); ++it) {
+      uint64_t stationId = std::get<0>(*it);
+      double tip = std::get<1>(*it);
+      auto TIP = asn1cpp::makeSeq(TrajectoryInterceptionIndication);
+      asn1cpp::setField(TIP->subjectStation, stationId);
+      long tip_scaled = std::lround(tip * 50.0); // Scaling as indicated by ETSI
+      asn1cpp::setField(TIP->trajectoryInterceptionProbability, tip_scaled);
+      asn1cpp::sequenceof::pushList(*TIPs, TIP);
+      reported_tips.emplace_back(stationId, static_cast<double>(tip_scaled) / 50.0);
+    }
+    // Set the TIPs in the motionPredictionContainer
+    asn1cpp::setField(TIP_container->trajectoryInterceptionIndication, TIPs);
+    // Set the motionPredictionContainer in the VAM
+    asn1cpp::setField(vam->vam.vamParameters.vruMotionPredictionContainer, TIP_container);
+  }
+
   /* VAM encoding */
   std::string encode_result = asn1cpp::uper::encode(vam);
 
@@ -855,6 +970,11 @@ VRUBasicService::generateAndEncodeVam(){
   packetBuffer pktbuf(encode_result.c_str(),static_cast<unsigned int>(encode_result.size()));
   dataRequest.data = pktbuf;
   std::tuple<GNDataConfirm_t, MessageId_t> status = m_btp->sendBTP(dataRequest, m_priority, MessageId_vam);
+  // The TIPs included in this VAM become the "lastly reported" ones as soon as the VAM is handed to BTP,
+  // independently of what happens in the lower layers (an encoding failure returns before this point)
+  for (const auto& entry : reported_tips) {
+    updatePreviousSentTIPOnMap(std::get<0>(entry), std::get<1>(entry));
+  }
   GNDataConfirm_t dataConfirm = std::get<0>(status);
   MessageId_t message_id = std::get<1>(status);
   /* Update the VAM statistics */
@@ -894,6 +1014,11 @@ uint64_t VRUBasicService::terminateDissemination(){
     m_logfile_file=nullptr;
 	}
 
+  if(m_tip_logfile_file!=nullptr) {
+    fclose(m_tip_logfile_file);
+    m_tip_logfile_file=nullptr;
+  }
+
   return m_vam_sent;
 }
 
@@ -907,4 +1032,142 @@ int64_t VRUBasicService::computeTimestampUInt64(){
   int_tstamp=tv.tv_sec*1e9+tv.tv_nsec;
 
   return int_tstamp;
+}
+
+// Compute the TIP towards all the vehicles and VRUs stored in the LDM (ETSI TS 103 300-3, clause 6.4.1, condition 5)
+// Differently from a simulated environment, the remote data can be some seconds old and the ego data comes from a GNSS receiver
+void VRUBasicService::updateTIPs() {
+  if (m_VRUdp==nullptr || m_LDM==nullptr) return;
+  VDPGPSClient::VRU_position_latlon_t pos = m_VRUdp->getPedPosition();
+  double es = m_VRUdp->getPedSpeedValue(), eh = m_VRUdp->getPedHeadingValue();
+  // No GNSS fix: no evaluation in this cycle
+  if (pos.lat == -DBL_MAX || pos.lon == -DBL_MAX || es < 0) return;
+  // The GNSS course is not reliable when the VRU is (almost) standing still: consider it as stationary
+  if (es < 0.3 || eh == VRUDP_HEADING_UNAVAILABLE) { es = 0; eh = 0; }
+  const int64_t now_ns = computeTimestampUInt64();
+  const double now_ms = static_cast<double>(now_ns/NANO_TO_MILLI);
+  const VDPGPSClient::VRU_position_XYZ_t exy = m_VRUdp->convertLatLontoXYZ_TM(pos,pos.lon);
+  const tip_actor_t ego{exy.x, exy.y, eh, es, 0.5, 0.5, false};
+
+  std::vector<ldmmap::LDMMap::returnedVehicleData_t> stations;
+  m_LDM->rangeSelect(200.0,pos.lat,pos.lon,stations);
+
+  for (const auto& s : stations) {
+    const ldmmap::vehicleData_t& d = s.vehData;
+    const int type = static_cast<int>(d.stationType);
+    // Only vehicles (5..11) and VRUs (1..4) are considered: no RSUs, unknown station types or objects perceived through CPMs
+    if (d.stationID == m_station_id || d.detected || type < 1 || type > 11 || d.heading == LDM_HEADING_UNAVAILABLE) continue;
+    const bool veh = type >= 5, ped = type == 1;
+    // Dimensions: from the CAM (stored in mm in the LDM) for vehicles, default values otherwise
+    ldmmap::OptionalDataItem<long> vlen = d.vehicleLength, vwid = d.vehicleWidth;
+    const double len = veh ? (vlen.isAvailable() ? vlen.getData()/1000.0 : 4.5) : (ped ? 0.5 : 1.8);
+    const double wid = veh ? (vwid.isAvailable() ? vwid.getData()/1000.0 : 1.8) : (ped ? 0.5 : 0.6);
+    VDPGPSClient::VRU_position_latlon_t rpos = pos;
+    rpos.lat = d.lat; rpos.lon = d.lon;
+    const VDPGPSClient::VRU_position_XYZ_t rxy = m_VRUdp->convertLatLontoXYZ_TM(rpos,pos.lon);
+    // The remote station is moved forward by the age of its LDM entry (both timestamps come from CLOCK_MONOTONIC)
+    const double age = std::max(0.0, (static_cast<double>(now_ns/1000) - static_cast<double>(d.timestamp_us))/1e6);
+    const double hr = d.heading*M_PI/180.0;
+    const tip_actor_t rem{rxy.x + d.speed_ms*age*sin(hr), rxy.y + d.speed_ms*age*cos(hr), d.heading, d.speed_ms, len, wid, veh};
+
+    // TTC and STC are always computed (and logged); "-1" means that no collision is predicted within the TTC/STC thresholds
+    std::pair<double,double> ttc_stc = tip_ttc_stc(ego,rem);
+    double ttc = ttc_stc.first, stc = ttc_stc.second;
+    if (ttc >= m_TTC_max || stc > m_STC_min) { ttc = -1.0; stc = -1.0; }
+
+    double tip = -1.0, rt = -1.0;
+    if (m_tip_modality == "cpa") {
+      tip = tip_cpa(ego,rem,m_tip_horizon,m_cpa_sigma);
+    } else if (m_tip_modality == "sigmoid") {
+      rt = tip_risk_time(ego,rem,m_tip_horizon,m_sigmoid_phi);
+      if (rt >= 0) tip = tip_sigmoid(rt,m_sigmoid_slope,m_sigmoid_midpoint);
+    } else if (ttc > 0 && stc >= 0 && ttc < m_TTC_max && stc < m_STC_min) {
+      if (m_tip_modality == "exp") tip = tip_exponential(ttc,m_TTC_min,m_TTC_k);
+      else if (m_tip_modality == "gaus") tip = tip_gaussian(ttc,m_TTC_sigma);
+      else if (m_tip_modality == "discrete-exp" || m_tip_modality == "log") tip = tip_logarithmic(ttc,m_TTC_min,m_TTC_max,m_tip_modality == "discrete-exp");
+    }
+
+    if (tip >= 0) {
+      addNewTIPToMap(d.stationID,now_ms,tip);
+    } else {
+      // Current prediction unavailable: the TIP lastly reported in a VAM is preserved
+      auto it = m_tip_map.find(d.stationID);
+      if (it != m_tip_map.end()) {
+        std::get<0>(it->second) = now_ms;
+        std::get<1>(it->second) = -1.0;
+      }
+    }
+
+    if (m_tip_logfile_file != nullptr) {
+      fprintf(m_tip_logfile_file,"%ld,%lu,%lu,%d,%.6f,%.6f,%.6f,%.6f,%.3f,%.7f,%.7f,%.2f,%.1f,%.7f,%.7f,%.2f,%.1f\n",
+              static_cast<long>(duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count()),
+              static_cast<unsigned long>(m_station_id),static_cast<unsigned long>(d.stationID),veh ? 1 : 0,ttc,stc,tip,rt,
+              age,pos.lat,pos.lon,es,eh,d.lat,d.lon,d.speed_ms,d.heading);
+    }
+  }
+}
+
+void VRUBasicService::addNewTIPToMap(uint64_t id, double time, double tip) {
+  if (m_use_tip) {
+    if (m_tip_map.find(id) == m_tip_map.end()) {
+      // Set the first previous TIP to 0
+      m_tip_map[id] = std::make_tuple(time, tip, 0);
+    } else {
+      // Preserve the previous sent tip and update with the new tip
+      double previous_sent_tip = std::get<2>(m_tip_map[id]);
+      m_tip_map[id] = std::make_tuple(time, tip, previous_sent_tip);
+    }
+  }
+  
+}
+
+void VRUBasicService::updatePreviousSentTIPOnMap(uint64_t id, double previous_sent_tip) {
+  auto it = m_tip_map.find(id);
+  if (it == m_tip_map.end()) {
+    // A delayed VAM can be submitted after its current prediction has expired.
+    m_tip_map.emplace(id, std::make_tuple(static_cast<double>(computeTimestampUInt64()/NANO_TO_MILLI), -1.0, previous_sent_tip));
+  } else {
+    std::get<2>(it->second) = previous_sent_tip;
+  }
+}
+
+void VRUBasicService::searchFirstEightTIPs() {
+  // Find the first weight station IDs and the associated TIP
+  // Select TIP increases and, optionally, decreases relative to the last reported TIP.
+  m_tip_array.clear();
+  for (const auto& entry : m_tip_map) {
+    uint64_t id = entry.first;
+    double tip = std::get<1>(entry.second);
+    if (!std::isfinite(tip) || tip < 0.0) {
+      continue;
+    }
+    double previous_sent_tip = std::get<2>(entry.second);
+    const double delta_tip = tip - previous_sent_tip;
+    // Discrete probability steps need tolerance on exact 0.1 increases.
+    const double increase_tolerance = m_tip_modality == "discrete-exp" ? 1e-12 : 0.0;
+    if (delta_tip >= DELTA_TIP - increase_tolerance ||
+        (m_tip_decrease && delta_tip <= -DELTA_TIP + 1e-12)) {
+      m_tip_array.push_back(std::make_tuple(id, tip));
+    }
+  }
+  // Sort the vector based on the TIP values in descending order
+  std::sort(m_tip_array.begin(), m_tip_array.end(), [](const std::tuple<uint64_t, double>& a, const std::tuple<uint64_t, double>& b) {
+    return std::get<1>(a) > std::get<1>(b);
+  });
+  // Keep only the first 8 elements if there are more than 8
+  if (m_tip_array.size() > 8) {
+    m_tip_array.resize(8);
+  }
+}
+
+void VRUBasicService::cleanTIPMap(double time) {
+  for (auto it = m_tip_map.begin(); it != m_tip_map.end();) {
+      double tmp_time = std::get<0>(it->second);
+      
+      if (time - tmp_time >= MAX_TIP_MAP_TIME) {
+          it = m_tip_map.erase(it); 
+      } else {
+          ++it;
+      }
+  }
 }

@@ -610,3 +610,176 @@ std::string doubleToString(double value, int precision) {
     return oss.str();
 }
 
+// ---- TIP (Trajectory Interception Probability) geometry helpers ----
+#include <algorithm>
+#include <limits>
+#include <vector>
+
+static void tip_unit(const tip_actor_t &a, double &ux, double &uy) {
+    ux = sin(a.heading*M_PI/180.0);
+    uy = cos(a.heading*M_PI/180.0);
+}
+
+std::pair<double,double> tip_ttc_stc(const tip_actor_t &e, const tip_actor_t &o) {
+    double eux, euy, oux, ouy;
+    tip_unit(e, eux, euy); tip_unit(o, oux, ouy);
+    const double dx = e.x - o.x, dy = e.y - o.y, dist = hypot(dx, dy);
+    const double dvx = e.speed*eux - o.speed*oux, dvy = e.speed*euy - o.speed*ouy;
+    const double closing = dist > 0 ? (dx*dvx + dy*dvy)/dist : 0.0;
+    if (closing >= 0) return {-1.0, -1.0};
+    const double ttc = dist/-closing;
+    return {ttc, hypot(dx + dvx*ttc, dy + dvy*ttc)};
+}
+
+double tip_cpa(const tip_actor_t &e, const tip_actor_t &o, double horizon, const double s[7]) {
+    double eux, euy, oux, ouy;
+    tip_unit(e, eux, euy); tip_unit(o, oux, ouy);
+    auto back = [](const tip_actor_t &a) { return a.vehicle ? a.length/2 : 0.0; }; // from the reference point to the centre
+    const double rx = (o.x - back(o)*oux) - (e.x - back(e)*eux), ry = (o.y - back(o)*ouy) - (e.y - back(e)*euy);
+    const double vx = o.speed*oux - e.speed*eux, vy = o.speed*ouy - e.speed*euy, v2 = vx*vx + vy*vy;
+    // Time and miss vector at the closest approach; diverging pairs use the present state
+    const double t = v2 > 1e-9 ? std::max(0.0, -(rx*vx + ry*vy)/v2) : 0.0;
+    if (t > horizon) return 0.0;
+    const double mx = rx + vx*t, my = ry + vy*t, d = hypot(mx, my);
+    const double nx = d > 1e-9 ? mx/d : 1.0, ny = d > 1e-9 ? my/d : 0.0;
+    auto al = [&](double ux, double uy) { return fabs(ux*nx + uy*ny); };
+    auto ac = [&](double ux, double uy) { return fabs(-uy*nx + ux*ny); };
+    // Half-extent of a body along the miss direction, and its per-second position variance along the same direction
+    auto ext = [&](const tip_actor_t &a, double ux, double uy) { return a.length/2*al(ux,uy) + a.width/2*ac(ux,uy); };
+    auto var = [&](const tip_actor_t &a, double ux, double uy) {
+        const double ss = a.vehicle ? s[3] : s[1], sh = (a.vehicle ? s[4] : s[2])*M_PI/180.0;
+        return pow(ss*al(ux,uy), 2) + pow(a.speed*sh*ac(ux,uy), 2);
+    };
+    const double R = ext(e,eux,euy) + ext(o,oux,ouy), V = t*t*(var(e,eux,euy) + var(o,oux,ouy));
+    auto inside = [&](double sd) { return 0.5*(erf((R-d)/(M_SQRT2*sd)) + erf((R+d)/(M_SQRT2*sd))); };
+    // Two-component uncertainty: the stations keep their course (core) or manoeuvre (tail)
+    return (1 - s[6])*inside(sqrt(s[0]*s[0] + V)) + s[6]*inside(sqrt(s[0]*s[0] + s[5]*s[5]*V));
+}
+
+// The sigmoid model needs Boost.Geometry (header-only); without the Boost headers OScar is still built, without this model
+#if __has_include(<boost/geometry.hpp>)
+#include <boost/geometry.hpp>
+typedef boost::geometry::model::point<double, 2, boost::geometry::cs::cartesian> point_type;
+using polygon_type = boost::geometry::model::polygon<point_type>;
+using linestring_type = boost::geometry::model::linestring<point_type>;
+
+namespace
+{
+// Xhoxhi & Wolff (VNC 2024), Eqs. (1)-(4). The score is a risk index,
+// not a calibrated collision probability. Straight paths replace planned AV paths.
+struct RiskActor
+{
+  point_type rear;
+  double ux, uy, speed, length, width;
+  bool vehicle;
+};
+
+polygon_type riskFootprint(const RiskActor& a, double travel = 0.0)
+{
+  polygon_type p;
+  for (const auto& xy : std::vector<std::pair<double, double>>{
+         {0.0, -a.width / 2}, {0.0, a.width / 2},
+         {a.length + travel, a.width / 2}, {a.length + travel, -a.width / 2}})
+    p.outer().emplace_back(boost::geometry::get<0>(a.rear) + xy.first*a.ux - xy.second*a.uy,
+                           boost::geometry::get<1>(a.rear) + xy.first*a.uy + xy.second*a.ux);
+  boost::geometry::correct(p);
+  return p;
+}
+
+std::vector<polygon_type> riskRegion(const RiskActor& a, double horizon, double phi)
+{
+  const auto body = riskFootprint(a);
+  if (a.vehicle || a.speed == 0.0)
+    return {riskFootprint(a, a.speed*horizon)};
+  polygon_type sector;
+  sector.outer().push_back(a.rear);
+  // One-degree chords bound the angular discretization; include the present body.
+  const int steps = std::max(2, static_cast<int>(std::ceil(2*phi)));
+  const double radius = a.length + a.speed*horizon;
+  const double heading = std::atan2(a.uy, a.ux);
+  for (int i = 0; i <= steps; ++i)
+    {
+      const double angle = heading + (-phi + 2*phi*i/steps)*M_PI/180.0;
+      sector.outer().emplace_back(boost::geometry::get<0>(a.rear) + radius*std::cos(angle),
+                                  boost::geometry::get<1>(a.rear) + radius*std::sin(angle));
+    }
+  boost::geometry::correct(sector);
+  std::vector<polygon_type> region;
+  boost::geometry::union_(sector, body, region);
+  return region;
+}
+
+template<class Geometry>
+std::pair<double, double> riskInterval(const RiskActor& a, const Geometry& region,
+                                     const std::vector<point_type>& points, double horizon)
+{
+  if (a.speed == 0.0)
+    return {0.0, horizon}; // Its stationary footprint contains this intersection.
+  double dmin = std::numeric_limits<double>::infinity(), dmax = 0.0;
+  if (!a.vehicle)
+    dmin = boost::geometry::distance(a.rear, region);
+  for (const auto& p : points)
+    {
+      const double x = boost::geometry::get<0>(p) - boost::geometry::get<0>(a.rear);
+      const double y = boost::geometry::get<1>(p) - boost::geometry::get<1>(a.rear);
+      const double distance = a.vehicle ? x*a.ux + y*a.uy : std::hypot(x, y);
+      if (a.vehicle) dmin = std::min(dmin, distance);
+      dmax = std::max(dmax, distance);
+    }
+  return {std::max(0.0, (dmin-a.length)/a.speed),
+          std::min(horizon, dmax/a.speed)};
+}
+
+double riskTime(const RiskActor& a, const RiskActor& b, double horizon, double phi)
+{
+  double result = std::numeric_limits<double>::infinity();
+  const auto first = riskRegion(a, horizon, phi), second = riskRegion(b, horizon, phi);
+  for (const auto& pa : first) for (const auto& pb : second)
+    {
+      if (boost::geometry::disjoint(pa, pb)) continue;
+      std::vector<polygon_type> components;
+      boost::geometry::intersection(pa, pb, components);
+      for (const auto& component : components)
+        {
+          std::vector<point_type> points(component.outer().begin(), component.outer().end());
+          const auto ia = riskInterval(a, component, points, horizon);
+          const auto ib = riskInterval(b, component, points, horizon);
+          const double start = std::max(ia.first, ib.first), end = std::min(ia.second, ib.second);
+          if (start <= end + 1e-9) result = std::min(result, start);
+        }
+      if (components.empty())
+        {
+          // A point/edge contact also counts; polygon intersection alone drops it.
+          linestring_type la(pa.outer().begin(), pa.outer().end());
+          linestring_type lb(pb.outer().begin(), pb.outer().end());
+          std::vector<point_type> contacts;
+          boost::geometry::intersection(la, lb, contacts);
+          for (const auto& p : contacts)
+            {
+              const auto ia = riskInterval(a, p, {p}, horizon);
+              const auto ib = riskInterval(b, p, {p}, horizon);
+              const double start = std::max(ia.first, ib.first), end = std::min(ia.second, ib.second);
+              if (start <= end + 1e-9) result = std::min(result, start);
+            }
+        }
+    }
+  return result;
+}
+} // namespace
+
+bool tip_sigmoid_available(void) { return true; }
+
+double tip_risk_time(const tip_actor_t &e, const tip_actor_t &o, double horizon, double phi_deg) {
+    // The risk areas start from the rear of each station; coordinates are relative to the ego reference point
+    auto actor = [&](const tip_actor_t &a) {
+        double ux, uy;
+        tip_unit(a, ux, uy);
+        const double off = a.vehicle ? a.length : a.length/2;
+        return RiskActor{point_type(a.x - e.x - off*ux, a.y - e.y - off*uy), ux, uy, a.speed, a.length, a.width, a.vehicle};
+    };
+    return riskTime(actor(e), actor(o), horizon, phi_deg);
+}
+#else
+bool tip_sigmoid_available(void) { return false; }
+double tip_risk_time(const tip_actor_t &, const tip_actor_t &, double, double) { return -1.0; }
+#endif

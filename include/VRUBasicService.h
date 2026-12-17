@@ -12,6 +12,12 @@
 #include <atomic>
 #include <thread>
 #include <set>
+#include <unordered_map>
+#include <tuple>
+#include <vector>
+
+#define MAX_TIP_MAP_TIME 10000 // Maximum time in milliseconds to keep TIP values in the map (10 seconds)
+#define DELTA_TIP 0.1 // minTrajectoryInterceptionProbChangeThreshold (ETSI TS 103 300-3, Table 17)
 
 extern "C" {
   #include "VAM.h"
@@ -45,6 +51,7 @@ typedef enum{
     POSITION_CHANGE = 3,
     SPEED_CHANGE = 4,
     SAFE_DISTANCES = 5,
+    TIP_TRIGGER = 6,
 } triggcond_t;
 
 typedef struct distance {
@@ -79,6 +86,12 @@ public:
     void setHeadingThreshold(double head_th) {m_head_th=head_th;}
     void setSafeLateralDistance(double safe_lat_d) {m_lat_safe_d = safe_lat_d;}
     void setSafeVerticalDistance(double safe_vert_d) {m_vert_safe_d = safe_vert_d;}
+
+    // Trajectory Interception Probability (TIP) - ETSI TS 103 300-3, clause 6.4.1, condition 5
+    void setUseTIP() {m_use_tip=true;}
+    void setTIPDecrease(bool enabled) {m_tip_decrease=enabled;}
+    void setModality(std::string modality) {m_tip_modality=modality;}
+    void setTIPLogFile(std::string filename) {m_tip_log_filename=filename;}
 
     void force20HzFreq() {m_force_20Hz_freq=true;}
     void disable20HzFreq() {m_force_20Hz_freq=false;}
@@ -177,6 +190,28 @@ private:
 
     long m_T_next_dcc = -1;
     uint8_t m_priority = 0;
+
+    // TIP: computation from the LDM, map management and selection of the (up to 8) TIPs to be reported
+    void updateTIPs();
+    void addNewTIPToMap(uint64_t id, double time, double tip);
+    void updatePreviousSentTIPOnMap(uint64_t id, double previous_tip);
+    void cleanTIPMap(double time);
+    void searchFirstEightTIPs();
+
+    bool m_use_tip = false;
+    bool m_tip_decrease = true; // Both the increases and the decreases of the TIP trigger a VAM by default
+    std::string m_tip_modality = "exp";
+    double m_TTC_max = 4.0, m_TTC_min = 1.0, m_STC_min = 5.0, m_TTC_k = 0.27, m_TTC_sigma = 2.0;
+    double m_tip_horizon = 5.0, m_sigmoid_phi = 30.0, m_sigmoid_slope = 1.5, m_sigmoid_midpoint = 2.5;
+    // cpa model: {position [m], VRU speed [m/s], VRU heading [deg], vehicle speed [m/s], vehicle heading [deg], tail scale, tail weight}
+    // Field placeholders, to be calibrated from the TIP log file
+    double m_cpa_sigma[7] = {1.0, 0.5, 20.0, 1.6, 5.0, 10.5, 0.40};
+    // For each remote station: time of the last evaluation [ms], current TIP (-1 if unavailable), TIP lastly reported in a VAM
+    std::unordered_map<uint64_t, std::tuple<double, double, double>> m_tip_map;
+    std::vector<std::tuple<uint64_t, double>> m_tip_array;
+    uint64_t m_tip_sent = 0;
+    std::string m_tip_log_filename = "";
+    FILE *m_tip_logfile_file = nullptr;
 
     bool m_force_20Hz_freq=false;
     bool m_force_10Hz_freq=false;

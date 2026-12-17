@@ -13,6 +13,7 @@
 #include <chrono>
 #include <thread>
 #include <unordered_map>
+#include <utility>
 
 #define POLL_DEFINE_JUNK_VARIABLE() long int junk
 #define POLL_CLEAR_EVENT(clockFd) junk=read(clockFd,&junk,sizeof(junk))
@@ -50,4 +51,22 @@ void setNewTxPower(double txPower, std::string dissemination_interface);
 uint32_t getTxPower();
 // Function to convert a double to a string, with a given number of digits after the comma ("precision", by default 7)
 std::string doubleToString(double value, int precision = 7);
+
+// TIP (Trajectory Interception Probability) geometry helpers
+// x,y: reference point in a local metric frame (x towards East, y towards North), i.e., the front-centre for vehicles
+// and the body centre for VRUs. The heading is in degrees, clockwise from North. Speed in m/s, length and width in m.
+typedef struct {
+    double x, y, heading, speed, length, width;
+    bool vehicle;
+} tip_actor_t;
+// Time-to-collision and space-to-collision (constant velocity); returns {-1,-1} if the two stations are not converging
+std::pair<double,double> tip_ttc_stc(const tip_actor_t &ego, const tip_actor_t &other);
+// Risk time of Xhoxhi & Wolff (VNC 2024); infinity if the risk areas do not overlap, -1 if OScar was built without Boost
+double tip_risk_time(const tip_actor_t &ego, const tip_actor_t &other, double horizon, double phi_deg);
+// "false" if OScar was compiled without the Boost headers (the sigmoid TIP model is then not available)
+bool tip_sigmoid_available(void);
+// Closest-point-of-approach interception probability
+// sigma: {position [m], VRU speed [m/s], VRU heading [deg], vehicle speed [m/s], vehicle heading [deg], tail scale, tail weight}
+double tip_cpa(const tip_actor_t &ego, const tip_actor_t &other, double horizon, const double sigma[7]);
+
 #endif // OSCAR_UTILS_H
