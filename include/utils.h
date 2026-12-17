@@ -61,10 +61,8 @@ typedef struct {
 } tip_actor_t;
 // Time-to-collision and space-to-collision (constant velocity); returns {-1,-1} if the two stations are not converging
 std::pair<double,double> tip_ttc_stc(const tip_actor_t &ego, const tip_actor_t &other);
-// Risk time of Xhoxhi & Wolff (VNC 2024); infinity if the risk areas do not overlap, -1 if OScar was built without Boost
+// Risk time of Xhoxhi & Wolff (VNC 2024); infinity if the risk areas do not overlap. phi_deg must be lower than 90 degrees
 double tip_risk_time(const tip_actor_t &ego, const tip_actor_t &other, double horizon, double phi_deg);
-// "false" if OScar was compiled without the Boost headers (the sigmoid TIP model is then not available)
-bool tip_sigmoid_available(void);
 // Closest-point-of-approach interception probability
 // sigma: {position [m], VRU speed [m/s], VRU heading [deg], vehicle speed [m/s], vehicle heading [deg], tail scale, tail weight}
 double tip_cpa(const tip_actor_t &ego, const tip_actor_t &other, double horizon, const double sigma[7]);

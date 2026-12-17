@@ -1249,10 +1249,6 @@ int main (int argc, char *argv[]) {
             std::cerr << "[ERROR] Invalid TIP model '" << tip_model << "'. Valid models are: exp, gaus, discrete-exp, log, sigmoid, cpa." << std::endl;
             return 1;
         }
-        if (enable_TIP && tip_model == "sigmoid" && !tip_sigmoid_available()) {
-            std::cerr << "[ERROR] The sigmoid TIP model requires OScar to be compiled with the Boost headers (Boost.Geometry), which were not found at build time." << std::endl;
-            return 1;
-        }
         VAMs_priority = VAMsPriority.getValue();
         enable_CPM_dissemination = CPMsDissArg.getValue();
         CPMs_priority = CPMsPriority.getValue();

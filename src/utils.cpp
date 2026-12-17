@@ -656,72 +656,114 @@ double tip_cpa(const tip_actor_t &e, const tip_actor_t &o, double horizon, const
     return (1 - s[6])*inside(sqrt(s[0]*s[0] + V)) + s[6]*inside(sqrt(s[0]*s[0] + s[5]*s[5]*V));
 }
 
-// The sigmoid model needs Boost.Geometry (header-only); without the Boost headers OScar is still built, without this model
-#if __has_include(<boost/geometry.hpp>)
-#include <boost/geometry.hpp>
-typedef boost::geometry::model::point<double, 2, boost::geometry::cs::cartesian> point_type;
-using polygon_type = boost::geometry::model::polygon<point_type>;
-using linestring_type = boost::geometry::model::linestring<point_type>;
-
+// ---- Risk time of the sigmoid TIP model (Xhoxhi & Wolff, VNC 2024, Eqs. (1)-(4)) ----
+// The risk area of a station is the area it may cover within the time horizon: a rectangle along the heading for vehicles
+// and for stations that stand still, a circular sector (half-angle phi) plus the present body for moving VRUs.
+// The risk time is the earliest time at which both stations can be inside the overlap of their risk areas.
+// Only convex polygons are used (vertices in counter-clockwise order), so that no external geometry library is needed.
 namespace
 {
-// Xhoxhi & Wolff (VNC 2024), Eqs. (1)-(4). The score is a risk index,
-// not a calibrated collision probability. Straight paths replace planned AV paths.
+struct RiskPoint { double x, y; };
+typedef std::vector<RiskPoint> RiskPolygon;
+
 struct RiskActor
 {
-  point_type rear;
+  RiskPoint rear;
   double ux, uy, speed, length, width;
   bool vehicle;
 };
 
-polygon_type riskFootprint(const RiskActor& a, double travel = 0.0)
+// > 0 if p is on the left of the line from a to b, < 0 if it is on the right
+double riskCross(const RiskPoint& a, const RiskPoint& b, const RiskPoint& p)
 {
-  polygon_type p;
-  for (const auto& xy : std::vector<std::pair<double, double>>{
-         {0.0, -a.width / 2}, {0.0, a.width / 2},
-         {a.length + travel, a.width / 2}, {a.length + travel, -a.width / 2}})
-    p.outer().emplace_back(boost::geometry::get<0>(a.rear) + xy.first*a.ux - xy.second*a.uy,
-                           boost::geometry::get<1>(a.rear) + xy.first*a.uy + xy.second*a.ux);
-  boost::geometry::correct(p);
+  return (b.x-a.x)*(p.y-a.y) - (b.y-a.y)*(p.x-a.x);
+}
+
+RiskPolygon riskFootprint(const RiskActor& a, double travel = 0.0)
+{
+  RiskPolygon p;
+  const double along[4] = {0.0, a.length + travel, a.length + travel, 0.0};
+  const double side[4] = {-a.width/2, -a.width/2, a.width/2, a.width/2};
+  for (int i = 0; i < 4; i++)
+    p.push_back({a.rear.x + along[i]*a.ux - side[i]*a.uy, a.rear.y + along[i]*a.uy + side[i]*a.ux});
   return p;
 }
 
-std::vector<polygon_type> riskRegion(const RiskActor& a, double horizon, double phi)
+// The risk area, as one or two convex pieces (the two pieces of a moving VRU always overlap each other)
+std::vector<RiskPolygon> riskRegion(const RiskActor& a, double horizon, double phi)
 {
-  const auto body = riskFootprint(a);
   if (a.vehicle || a.speed == 0.0)
     return {riskFootprint(a, a.speed*horizon)};
-  polygon_type sector;
-  sector.outer().push_back(a.rear);
-  // One-degree chords bound the angular discretization; include the present body.
+  RiskPolygon sector{a.rear};
+  // One-degree chords bound the angular discretization; the sector is convex as long as phi < 90 degrees
   const int steps = std::max(2, static_cast<int>(std::ceil(2*phi)));
   const double radius = a.length + a.speed*horizon;
   const double heading = std::atan2(a.uy, a.ux);
   for (int i = 0; i <= steps; ++i)
     {
       const double angle = heading + (-phi + 2*phi*i/steps)*M_PI/180.0;
-      sector.outer().emplace_back(boost::geometry::get<0>(a.rear) + radius*std::cos(angle),
-                                  boost::geometry::get<1>(a.rear) + radius*std::sin(angle));
+      sector.push_back({a.rear.x + radius*std::cos(angle), a.rear.y + radius*std::sin(angle)});
     }
-  boost::geometry::correct(sector);
-  std::vector<polygon_type> region;
-  boost::geometry::union_(sector, body, region);
-  return region;
+  return {sector, riskFootprint(a)};
 }
 
-template<class Geometry>
-std::pair<double, double> riskInterval(const RiskActor& a, const Geometry& region,
-                                     const std::vector<point_type>& points, double horizon)
+// Overlap of two convex polygons (Sutherland-Hodgman clipping); empty if they do not overlap.
+// The border counts as inside, so that a contact in a point or along an edge is kept too.
+RiskPolygon riskClip(RiskPolygon out, const RiskPolygon& clip)
+{
+  for (size_t i = 0; i < clip.size() && !out.empty(); i++)
+    {
+      const RiskPoint &a = clip[i], &b = clip[(i+1)%clip.size()];
+      RiskPolygon in;
+      in.swap(out);
+      for (size_t k = 0; k < in.size(); k++)
+        {
+          const RiskPoint &p = in[k], &q = in[(k+1)%in.size()];
+          const double dp = riskCross(a, b, p), dq = riskCross(a, b, q);
+          const bool p_inside = dp >= -1e-12, q_inside = dq >= -1e-12;
+          if (p_inside) out.push_back(p);
+          if (p_inside != q_inside)
+            {
+              const double t = dp/(dp-dq);
+              out.push_back({p.x + t*(q.x-p.x), p.y + t*(q.y-p.y)});
+            }
+        }
+    }
+  return out;
+}
+
+double riskSegmentDistance(const RiskPoint& p, const RiskPoint& a, const RiskPoint& b)
+{
+  const double dx = b.x-a.x, dy = b.y-a.y, len2 = dx*dx + dy*dy;
+  const double t = len2 > 0 ? std::clamp(((p.x-a.x)*dx + (p.y-a.y)*dy)/len2, 0.0, 1.0) : 0.0;
+  return std::hypot(p.x - a.x - t*dx, p.y - a.y - t*dy);
+}
+
+// Distance between a point and a convex polygon (zero if the point is inside)
+double riskDistance(const RiskPoint& p, const RiskPolygon& g)
+{
+  double area = 0.0, distance = std::numeric_limits<double>::infinity();
+  bool inside = true;
+  for (size_t i = 0; i < g.size(); i++)
+    {
+      const RiskPoint &a = g[i], &b = g[(i+1)%g.size()];
+      area += a.x*b.y - b.x*a.y;
+      if (riskCross(a, b, p) < 0) inside = false;
+      distance = std::min(distance, riskSegmentDistance(p, a, b));
+    }
+  // A polygon without area (a contact in a point or along an edge) has no inside
+  return (inside && area > 1e-12) ? 0.0 : distance;
+}
+
+// Time interval in which a station can be inside a piece of the overlap
+std::pair<double, double> riskInterval(const RiskActor& a, const RiskPolygon& g, double horizon)
 {
   if (a.speed == 0.0)
     return {0.0, horizon}; // Its stationary footprint contains this intersection.
-  double dmin = std::numeric_limits<double>::infinity(), dmax = 0.0;
-  if (!a.vehicle)
-    dmin = boost::geometry::distance(a.rear, region);
-  for (const auto& p : points)
+  double dmin = a.vehicle ? std::numeric_limits<double>::infinity() : riskDistance(a.rear, g), dmax = 0.0;
+  for (const auto& p : g)
     {
-      const double x = boost::geometry::get<0>(p) - boost::geometry::get<0>(a.rear);
-      const double y = boost::geometry::get<1>(p) - boost::geometry::get<1>(a.rear);
+      const double x = p.x - a.rear.x, y = p.y - a.rear.y;
       const double distance = a.vehicle ? x*a.ux + y*a.uy : std::hypot(x, y);
       if (a.vehicle) dmin = std::min(dmin, distance);
       dmax = std::max(dmax, distance);
@@ -732,42 +774,41 @@ std::pair<double, double> riskInterval(const RiskActor& a, const Geometry& regio
 
 double riskTime(const RiskActor& a, const RiskActor& b, double horizon, double phi)
 {
-  double result = std::numeric_limits<double>::infinity();
-  const auto first = riskRegion(a, horizon, phi), second = riskRegion(b, horizon, phi);
-  for (const auto& pa : first) for (const auto& pb : second)
+  // Overlap of every piece of the first risk area with every piece of the second one (up to 4 convex pieces)
+  std::vector<RiskPolygon> pieces;
+  for (const auto& pa : riskRegion(a, horizon, phi)) for (const auto& pb : riskRegion(b, horizon, phi))
     {
-      if (boost::geometry::disjoint(pa, pb)) continue;
-      std::vector<polygon_type> components;
-      boost::geometry::intersection(pa, pb, components);
-      for (const auto& component : components)
+      RiskPolygon g = riskClip(pa, pb);
+      if (!g.empty()) pieces.push_back(g);
+    }
+  // The pieces that touch each other form a single overlap area and must be evaluated together: evaluating them one
+  // by one would miss the conflicts in which the two stations cross the same area through different pieces
+  std::vector<size_t> group(pieces.size());
+  for (size_t i = 0; i < pieces.size(); i++) group[i] = i;
+  for (size_t pass = 0; pass < pieces.size(); pass++)
+    for (size_t i = 0; i < pieces.size(); i++) for (size_t j = i+1; j < pieces.size(); j++)
+      if (group[i] != group[j] && !riskClip(pieces[i], pieces[j]).empty())
+        group[i] = group[j] = std::min(group[i], group[j]);
+
+  double result = std::numeric_limits<double>::infinity();
+  for (size_t g = 0; g < pieces.size(); g++)
+    {
+      double a_start = std::numeric_limits<double>::infinity(), a_end = 0.0, b_start = a_start, b_end = 0.0;
+      bool found = false;
+      for (size_t i = 0; i < pieces.size(); i++)
         {
-          std::vector<point_type> points(component.outer().begin(), component.outer().end());
-          const auto ia = riskInterval(a, component, points, horizon);
-          const auto ib = riskInterval(b, component, points, horizon);
-          const double start = std::max(ia.first, ib.first), end = std::min(ia.second, ib.second);
-          if (start <= end + 1e-9) result = std::min(result, start);
+          if (group[i] != g) continue;
+          const auto ia = riskInterval(a, pieces[i], horizon), ib = riskInterval(b, pieces[i], horizon);
+          a_start = std::min(a_start, ia.first); a_end = std::max(a_end, ia.second);
+          b_start = std::min(b_start, ib.first); b_end = std::max(b_end, ib.second);
+          found = true;
         }
-      if (components.empty())
-        {
-          // A point/edge contact also counts; polygon intersection alone drops it.
-          linestring_type la(pa.outer().begin(), pa.outer().end());
-          linestring_type lb(pb.outer().begin(), pb.outer().end());
-          std::vector<point_type> contacts;
-          boost::geometry::intersection(la, lb, contacts);
-          for (const auto& p : contacts)
-            {
-              const auto ia = riskInterval(a, p, {p}, horizon);
-              const auto ib = riskInterval(b, p, {p}, horizon);
-              const double start = std::max(ia.first, ib.first), end = std::min(ia.second, ib.second);
-              if (start <= end + 1e-9) result = std::min(result, start);
-            }
-        }
+      const double start = std::max(a_start, b_start), end = std::min(a_end, b_end);
+      if (found && start <= end + 1e-9) result = std::min(result, start);
     }
   return result;
 }
 } // namespace
-
-bool tip_sigmoid_available(void) { return true; }
 
 double tip_risk_time(const tip_actor_t &e, const tip_actor_t &o, double horizon, double phi_deg) {
     // The risk areas start from the rear of each station; coordinates are relative to the ego reference point
@@ -775,11 +816,7 @@ double tip_risk_time(const tip_actor_t &e, const tip_actor_t &o, double horizon,
         double ux, uy;
         tip_unit(a, ux, uy);
         const double off = a.vehicle ? a.length : a.length/2;
-        return RiskActor{point_type(a.x - e.x - off*ux, a.y - e.y - off*uy), ux, uy, a.speed, a.length, a.width, a.vehicle};
+        return RiskActor{{a.x - e.x - off*ux, a.y - e.y - off*uy}, ux, uy, a.speed, a.length, a.width, a.vehicle};
     };
     return riskTime(actor(e), actor(o), horizon, phi_deg);
 }
-#else
-bool tip_sigmoid_available(void) { return false; }
-double tip_risk_time(const tip_actor_t &, const tip_actor_t &, double, double) { return -1.0; }
-#endif
