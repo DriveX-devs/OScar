@@ -1339,10 +1339,12 @@ json11::Json::object JSONserver::handleDENMRequest(const json11::Json &request) 
 }
 
 bool JSONserver::stopServer(void) {
-	// Return immediately if the server is not running, or if m_tid is not valid
-	if(m_thread_running==false || m_tid<0) {
+	// Return immediately if the server is not running
+	// This implementation makes stopServer() safe to be called more than once (e.g., explicitly and then again by the JSONserver destructor)
+	if(m_thread_running==false) {
 		return false;
 	}
+	m_thread_running=false;
 
 	if(pthread_cancel(m_tid)!=0) {
 		return false;

@@ -108,8 +108,9 @@ typedef struct vizOptions {
 static void handle_sigint(int sig) {
     (void)sig;
     terminatorFlag = true;
-    uint8_t one = 1;
-    (void)write(shutdown_fd, &one, sizeof(one));  
+    // An eventfd only accepts 8-byte writes (any other size will fail with EINVAL), so "one" must be defined as uint64_t
+    uint64_t one = 1;
+    (void)write(shutdown_fd, &one, sizeof(one));
 }
 
 
