@@ -464,7 +464,7 @@ void CABasicService::checkCamConditions() {
       if(headCheck != HeadingValue_unavailable && abs(headCheckDbl) < abs(-DBL_MAX)) { // Check if the heading has an out of range value
         // Compute the heading difference with the previous CAM sent
         currHead=round(headCheckDbl*10)/10;
-        head_diff = currHead - m_prev_heading/10;
+        head_diff = (m_prev_heading == HeadingValue_unavailable) ? 0.0 : currHead - m_prev_heading/10;
         head_diff += (head_diff>180.0) ? -360.0 : (head_diff<-180.0) ? 360.0 : 0.0;
 
         // Create the data for the log print
@@ -499,9 +499,8 @@ void CABasicService::checkCamConditions() {
       }
       // If the heading has an out of range value, set it to unavailable
       else {
-        m_prev_heading=(float)HeadingValue_unavailable;
         currHead=(float)HeadingValue_unavailable;
-        head_diff = currHead - m_prev_heading;
+        head_diff = 0;
 
         // Create the data for the log print
         data_head="[HEADING] HeadingUnavailable="+std::to_string((float)HeadingValue_unavailable/10)+" PrevHead="+std::to_string(m_prev_heading/10)+" CurrHead="+std::to_string(currHead)+" HeadDiff="+std::to_string(head_diff)+"\n";
