@@ -994,6 +994,21 @@ int main (int argc, char *argv[]) {
                                        false);
         cmd.add(Force10HzFreq);
 
+        TCLAP::SwitchArg EnableHeadingFilter("", "enable-heading-filter",
+                                             "Enable the kinematic heading filter: the heading used for the triggering conditions and written in the messages cannot change faster than a vehicle can turn at its current speed (yaw rate bounded by speed/min-turning-radius and by max-lateral-acceleration/speed), and the last heading is held when the vehicle is stopped or the heading from the positioning source is unavailable. It removes the CAMs triggered by the noise of the GNSS course over ground at low speed. Default: disabled.",
+                                             false);
+        cmd.add(EnableHeadingFilter);
+
+        TCLAP::ValueArg<double> HeadingFilterMinRadius("", "heading-filter-min-turning-radius",
+                                                       "[Considered only if --enable-heading-filter is specified] Minimum turning radius of the vehicle, in meters. Default: 6 m.",
+                                                       false, HeadingFilter::defaultMinTurningRadius_m, "positive double");
+        cmd.add(HeadingFilterMinRadius);
+
+        TCLAP::ValueArg<double> HeadingFilterMaxLatAcc("", "heading-filter-max-lateral-acc",
+                                                       "[Considered only if --enable-heading-filter is specified] Maximum lateral acceleration of the vehicle, in m/s^2. Default: 4 m/s^2.",
+                                                       false, HeadingFilter::defaultMaxLateralAcc_mps2, "positive double");
+        cmd.add(HeadingFilterMaxLatAcc);
+
         TCLAP::ValueArg<std::string> LogfileCPM("z", "log-file-CPM",
                                                 "Print on file the log for the CPM condition checks. Default: (disabled).",
                                                 false, "cps_dis", "string");
@@ -1304,6 +1319,18 @@ int main (int argc, char *argv[]) {
 
         force_20Hz_freq = Force20HzFreq.getValue();
         force_10Hz_freq = Force10HzFreq.getValue();
+
+        if(EnableHeadingFilter.getValue()) {
+            if(HeadingFilterMinRadius.getValue() <= 0 || HeadingFilterMaxLatAcc.getValue() <= 0) {
+                std::cerr << "[ERROR] The minimum turning radius and the maximum lateral acceleration of the heading filter must be greater than zero." << std::endl;
+                return 1;
+            }
+            VDPGPSClient::enableHeadingFilter(HeadingFilterMinRadius.getValue(), HeadingFilterMaxLatAcc.getValue());
+            std::cout << "[INFO] Kinematic heading filter enabled (minimum turning radius: " << HeadingFilterMinRadius.getValue()
+                      << " m, maximum lateral acceleration: " << HeadingFilterMaxLatAcc.getValue() << " m/s^2)." << std::endl;
+        } else if(HeadingFilterMinRadius.isSet() || HeadingFilterMaxLatAcc.isSet()) {
+            std::cerr << "[WARN] The heading filter parameters are ignored, as --enable-heading-filter was not specified." << std::endl;
+        }
 
         use_json_trace = UseJsonTrace.getValue();
 

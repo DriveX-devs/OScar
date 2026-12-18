@@ -14,6 +14,7 @@
 #include <string>
 #include "asn_utils.h"
 #include "ubx_nmea_parser_single_thread.h"
+#include "headingFilter.h"
 // #include "LDMmap.h" (circular dependency problem fix)
 #include "StationType.h"
 
@@ -242,10 +243,32 @@ class VDPGPSClient {
         // Working properly
         VRU_position_XYZ_t convertLatLontoXYZ_TM(VRU_position_latlon_t pos_latlon, double lon0);
 
+        // Kinematic heading filter (optional, disabled by default - see headingFilter.h)
+        // When enabled, the heading returned by getHeadingValue(), getHeadingValueDbl(), getCAMMandatoryData(),
+        // getCAMConditionsData(), getMCMMandatoryData() and getCPMMandatoryData() cannot change faster than a
+        // vehicle can turn at its current speed, and the last heading is held when the vehicle is stopped or
+        // the heading is not available. The filter is shared by all the VDPGPSClient objects.
+        // The heading of VRUs (getVAMMandatoryData(), getPedHeadingValue()) is never filtered.
+        static void enableHeadingFilter(double minTurningRadius_m = HeadingFilter::defaultMinTurningRadius_m,
+                                        double maxLateralAcc_mps2 = HeadingFilter::defaultMaxLateralAcc_mps2);
+        static void disableHeadingFilter();
+        static bool isHeadingFilterEnabled();
+
         void enableDebugPrints() {m_vru_debug=true;};
         void disableDebugPrints() {m_vru_debug=false;};
         bool getDebugPrintsState() {return m_vru_debug;}
     private:
+        // Unfiltered versions of the public functions with the same name (see enableHeadingFilter())
+        VDPValueConfidence<> getHeadingValueRaw();
+        double getHeadingValueDblRaw();
+        CAM_mandatory_data_t getCAMMandatoryDataRaw();
+        CAM_conditions_data getCAMConditionsDataRaw();
+        MCM_mandatory_data_t getMCMMandatoryDataRaw();
+        CPM_mandatory_data_t getCPMMandatoryDataRaw();
+
+        static long filterHeadingEtsi(long rawHeading, long speedEtsi);
+        static HeadingFilter s_headingFilter;
+
 		std::string m_server="localhost";
 		long m_port=2947;
 

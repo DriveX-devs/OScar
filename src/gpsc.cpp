@@ -215,7 +215,7 @@ std::string VDPGPSClient::getParserFixModeNmea() {
 }
 
 VDPValueConfidence<>
-VDPGPSClient::getHeadingValue() {
+VDPGPSClient::getHeadingValueRaw() {
     if(m_use_gpsd==true) {
         int rval;
         rval = gps_read(&m_gps_data, nullptr, 0);
@@ -903,7 +903,7 @@ VDPGPSClient::getYawRate() {
 // This function returns the heading in deg
 // TODO: better manage the return of unavailable values (for now, it returns the ETSI unavailable value, but any value > 360.1 could be used instead of 3601)
 double
-VDPGPSClient::getHeadingValueDbl() {
+VDPGPSClient::getHeadingValueDblRaw() {
     if(m_use_gpsd == true) {
         int rval;
         rval = gps_read(&m_gps_data, nullptr, 0);
@@ -1181,7 +1181,7 @@ static long verticalAccuracyToAltitudeConfidence(double vacc_m) {
 
 // This function returns the main kinematic data to be inserted into CAM messages in ETSI units
 VDPGPSClient::CAM_mandatory_data_t
-VDPGPSClient::getCAMMandatoryData() {
+VDPGPSClient::getCAMMandatoryDataRaw() {
 	CAM_mandatory_data_t CAMdata={.avail=false};
 
     if(m_use_gpsd==true) {
@@ -1502,7 +1502,7 @@ VDPGPSClient::getCAMMandatoryData() {
 // The speed is returned in ETSI units, the heading in normal and ETSI units, the position in normal units
 // TODO: make the units used here more consistent
 VDPGPSClient::CAM_conditions_data
-VDPGPSClient::getCAMConditionsData()
+VDPGPSClient::getCAMConditionsDataRaw()
 {
     CAM_conditions_data_t CAMdata={.avail=false};
 
@@ -1656,7 +1656,7 @@ VDPGPSClient::getCAMConditionsData()
 
 // This function returns the main kinematic data to be inserted into CAM messages in ETSI units
 VDPGPSClient::MCM_mandatory_data_t
-VDPGPSClient::getMCMMandatoryData() {
+VDPGPSClient::getMCMMandatoryDataRaw() {
 	MCM_mandatory_data_t MCMdata={.avail=false};
 
     if(m_use_gpsd==true) {
@@ -1929,7 +1929,7 @@ VDPGPSClient::getMCMMandatoryData() {
 }
 
 // This function returns the main kinematic data to be inserted into CPM messages in ETSI units
-VDPGPSClient::CPM_mandatory_data_t VDPGPSClient::getCPMMandatoryData() {
+VDPGPSClient::CPM_mandatory_data_t VDPGPSClient::getCPMMandatoryDataRaw() {
     CPM_mandatory_data_t CPMdata={.avail=false};
 
     if(m_use_gpsd==true) {
@@ -2122,5 +2122,122 @@ VDPGPSClient::CPM_mandatory_data_t VDPGPSClient::getCPMMandatoryData() {
         }
     }
 
+    return CPMdata;
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Kinematic heading filter (optional, see headingFilter.h)
+//
+// The functions below are the public ones: they read the data as before (get...Raw()) and, only if the filter
+// has been enabled with VDPGPSClient::enableHeadingFilter(), they replace the heading with the filtered one.
+// When the filter is disabled they return exactly what the ...Raw() functions return.
+// ---------------------------------------------------------------------------------------------------------
+HeadingFilter VDPGPSClient::s_headingFilter;
+
+void
+VDPGPSClient::enableHeadingFilter(double minTurningRadius_m, double maxLateralAcc_mps2) {
+    s_headingFilter.enable(minTurningRadius_m, maxLateralAcc_mps2);
+}
+
+void
+VDPGPSClient::disableHeadingFilter() {
+    s_headingFilter.disable();
+}
+
+bool
+VDPGPSClient::isHeadingFilterEnabled() {
+    return s_headingFilter.isEnabled();
+}
+
+// Heading in ETSI units [0.1 degrees] and speed in ETSI units [0.01 m/s] in input, filtered heading in ETSI units in output
+long
+VDPGPSClient::filterHeadingEtsi(long rawHeading, long speedEtsi) {
+    bool rawAvailable = rawHeading >= 0 && rawHeading <= 3600;
+    bool speedAvailable = speedEtsi >= 0 && speedEtsi < SpeedValue_unavailable;
+    double filtered_deg = 0.0;
+
+    if(s_headingFilter.filter(rawHeading / (double) DECI, rawAvailable, speedEtsi / (double) CENTI, speedAvailable, filtered_deg)) {
+        return static_cast<long>(std::lround(filtered_deg * DECI)) % 3600;
+    }
+    return HeadingValue_unavailable;
+}
+
+VDPValueConfidence<>
+VDPGPSClient::getHeadingValue() {
+    VDPValueConfidence<> heading = getHeadingValueRaw();
+
+    if(s_headingFilter.isEnabled()) {
+        heading.setValue(filterHeadingEtsi(heading.getValue(), getSpeedValue().getValue()));
+    }
+    return heading;
+}
+
+// When the filter is enabled and the heading is not available, HeadingValue_unavailable is returned
+double
+VDPGPSClient::getHeadingValueDbl() {
+    double heading = getHeadingValueDblRaw();
+
+    if(s_headingFilter.isEnabled()) {
+        double speed = getSpeedValueDbl();
+        bool rawAvailable = std::isfinite(heading) && heading >= 0.0 && heading <= 360.0;
+        bool speedAvailable = std::isfinite(speed) && speed >= 0.0 && speed < SpeedValue_unavailable / (double) CENTI;
+        double filtered_deg = 0.0;
+
+        if(s_headingFilter.filter(heading, rawAvailable, speed, speedAvailable, filtered_deg)) {
+            return filtered_deg;
+        }
+        return HeadingValue_unavailable;
+    }
+    return heading;
+}
+
+VDPGPSClient::CAM_mandatory_data_t
+VDPGPSClient::getCAMMandatoryData() {
+    CAM_mandatory_data_t CAMdata = getCAMMandatoryDataRaw();
+
+    if(s_headingFilter.isEnabled()) {
+        CAMdata.heading.setValue(filterHeadingEtsi(CAMdata.heading.getValue(), CAMdata.speed.getValue()));
+    }
+    return CAMdata;
+}
+
+VDPGPSClient::CAM_conditions_data
+VDPGPSClient::getCAMConditionsData() {
+    CAM_conditions_data_t CAMdata = getCAMConditionsDataRaw();
+
+    if(s_headingFilter.isEnabled()) {
+        bool rawAvailable = CAMdata.headCheck != HeadingValue_unavailable && std::isfinite(CAMdata.headCheckDbl) &&
+                            CAMdata.headCheckDbl >= 0.0 && CAMdata.headCheckDbl <= 360.0;
+        bool speedAvailable = CAMdata.speedCheck >= 0 && CAMdata.speedCheck < SpeedValue_unavailable;
+        double filtered_deg = 0.0;
+
+        if(s_headingFilter.filter(CAMdata.headCheckDbl, rawAvailable, CAMdata.speedCheck / (double) CENTI, speedAvailable, filtered_deg)) {
+            CAMdata.headCheckDbl = filtered_deg;
+            CAMdata.headCheck = static_cast<long>(std::lround(filtered_deg * DECI)) % 3600;
+        } else {
+            CAMdata.headCheckDbl = -DBL_MAX;
+            CAMdata.headCheck = HeadingValue_unavailable;
+        }
+    }
+    return CAMdata;
+}
+
+VDPGPSClient::MCM_mandatory_data_t
+VDPGPSClient::getMCMMandatoryData() {
+    MCM_mandatory_data_t MCMdata = getMCMMandatoryDataRaw();
+
+    if(s_headingFilter.isEnabled()) {
+        MCMdata.heading.setValue(filterHeadingEtsi(MCMdata.heading.getValue(), MCMdata.speed.getValue()));
+    }
+    return MCMdata;
+}
+
+VDPGPSClient::CPM_mandatory_data_t
+VDPGPSClient::getCPMMandatoryData() {
+    CPM_mandatory_data_t CPMdata = getCPMMandatoryDataRaw();
+
+    if(s_headingFilter.isEnabled()) {
+        CPMdata.heading.setValue(filterHeadingEtsi(CPMdata.heading.getValue(), CPMdata.speed.getValue()));
+    }
     return CPMdata;
 }
