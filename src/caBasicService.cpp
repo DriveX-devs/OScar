@@ -830,7 +830,8 @@ CAMGeneration_return_t CABasicService::generateAndEncodeCam() {
     m_T_GenCam_ms=now-lastCamGen;
 
     /* Always avoid sending CAMs less often than every second (this may happen in case of issues with the GNSS device) */
-    if(m_T_GenCam_ms>T_GenCamMax_ms) {
+    /* With N_GenCam = 0, the reduced CAM generation interval is never used (T_GenCam is always T_GenCamMax) */
+    if(m_T_GenCam_ms>T_GenCamMax_ms || m_N_GenCamMax<=0) {
         m_T_GenCam_ms=T_GenCamMax_ms;
     }
     /* Save the time of the CAM sent */

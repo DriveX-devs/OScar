@@ -722,6 +722,7 @@ int main (int argc, char *argv[]) {
     unsigned long VRUID = 0; // VRU ID
     bool enable_CAM_dissemination = false;
     int CAMs_priority = 0;
+    int N_GenCam_max = 3;
     bool enable_VAM_dissemination = false;
     int VAMs_priority = 0;
     bool enable_CPM_dissemination = false;
@@ -995,6 +996,11 @@ int main (int argc, char *argv[]) {
                                        false);
         cmd.add(Force10HzFreq);
 
+        TCLAP::ValueArg<int> NGenCam("", "N-GenCam",
+                                     "Number of consecutive CAMs generated with the reduced T_GenCam after a CAM triggered by a dynamics condition (N_GenCam of ETSI EN 302 637-2, clause 6.1.3). It must be an integer between 0 and 3; with 0 the reduced T_GenCam is never used (after a CAM triggered by a dynamics condition, the next one is sent after 1 s, unless a new dynamics condition is verified). Default: 3 (ETSI default and maximum value).",
+                                     false, 3, "integer");
+        cmd.add(NGenCam);
+
         TCLAP::SwitchArg EnableHeadingFilter("", "enable-heading-filter",
                                              "Enable the kinematic heading filter: the heading used for the triggering conditions and written in the messages cannot change faster than a vehicle can turn at its current speed (yaw rate bounded by speed/min-turning-radius and by max-lateral-acceleration/speed), and the last heading is held when the vehicle is stopped or the heading from the positioning source is unavailable. It removes the CAMs triggered by the noise of the GNSS course over ground at low speed. Default: disabled.",
                                              false);
@@ -1218,6 +1224,11 @@ int main (int argc, char *argv[]) {
 
         enable_CAM_dissemination = CAMsDissArg.getValue();
         CAMs_priority = CAMsPriority.getValue();
+        N_GenCam_max = NGenCam.getValue();
+        if (N_GenCam_max < 0 || N_GenCam_max > 3) {
+            std::cerr << "[ERROR] N-GenCam must be an integer between 0 and 3." << std::endl;
+            return 1;
+        }
         enable_VAM_dissemination = VAMsDissArg.getValue();
         VAMs_priority = VAMsPriority.getValue();
         enable_CPM_dissemination = CPMsDissArg.getValue();
@@ -1716,6 +1727,7 @@ int main (int argc, char *argv[]) {
     }
 
     CABasicService cabs;
+    cabs.changeNGenCamMax(N_GenCam_max);
     CABasicService *cabs_ptr = &cabs;
     if (enable_metric_supervisor) {
         cabs_ptr->setMetricSupervisor(&metric_supervisor);
