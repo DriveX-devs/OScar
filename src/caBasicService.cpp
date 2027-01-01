@@ -139,7 +139,9 @@ CABasicService::fillInCam(asn1cpp::Seq<CAM> &msgstruct, VDPGPSClient::CAM_mandat
 
         /* Store all the "previous" values used in checkCamConditions() */
         m_prev_pos=m_vdp->getCurrentPositionDbl();
-        m_prev_speed=m_vdp->getSpeedValueDbl();
+        /* The previous speed is stored as "unavailable" when the CAM has been sent without a valid speed (for instance, when the
+         * speed provided by the positioning device is out of range), since it cannot and should not be compared with the next speed values */
+        m_prev_speed=(cam_mandatory_data.speed.getValue()==SpeedValue_unavailable) ? SpeedValue_unavailable : m_vdp->getSpeedValueDbl();
         m_prev_heading=m_vdp->getHeadingValue().getValue();
 
         /* Store the data just inserted into the CAM, for its transmission to the CAM visualizer, when it is enabled */
@@ -576,8 +578,10 @@ void CABasicService::checkCamConditions() {
       */
       if(speedCheck != SpeedValue_unavailable && abs(speedCheck) < 1000000) { // Check if the speed has an out of range value
         // Compute the speed difference with the previous CAM sent
+        // The difference is computed only when the speed included in the previous CAM was available, since m_prev_speed
+        // stores the ETSI "unavailable" value (and not a real speed) when that CAM was sent without a valid speed
         currSpeed=m_vdp->getSpeedValueDbl();
-        speed_diff = currSpeed - m_prev_speed;
+        speed_diff = (m_prev_speed == SpeedValue_unavailable) ? 0.0 : currSpeed - m_prev_speed;
 
         // Create the data for the log print
         data_speed="[SPEED] SpeedUnavailable="+std::to_string((float)SpeedValue_unavailable)+" PrevSpeed="+std::to_string(m_prev_speed)+" CurrSpeed="+std::to_string(currSpeed)+" SpeedDiff="+std::to_string(speed_diff)+"\n";
@@ -610,9 +614,8 @@ void CABasicService::checkCamConditions() {
       }
       // If the speed has an out of range value, set it to unavailable
       else {
-        m_prev_speed=SpeedValue_unavailable;
         currSpeed=SpeedValue_unavailable;
-        speed_diff = currSpeed - m_prev_speed;
+        speed_diff = 0;
 
         // Create the data for the log print
         data_speed="[SPEED] SpeedUnavailable="+std::to_string((float)SpeedValue_unavailable)+" PrevSpeed="+std::to_string(m_prev_speed)+" CurrSpeed="+std::to_string(currSpeed)+" SpeedDiff="+std::to_string(speed_diff)+"\n";
