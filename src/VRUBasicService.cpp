@@ -298,6 +298,12 @@ void VRUBasicService::checkVamConditions(){
   bool condition_verified;
   bool redundancy_mitigation;
   bool vamredmit_verified;
+  // Flags set when the heading, the position or the speed becomes available again, after the previous VAM was sent with an unavailable value
+  bool head_restored;
+  bool pos_restored;
+  bool speed_restored;
+  // Flag set when the current position is available
+  bool pos_avail;
   double currHead;
   double currSpeed;
   VDPGPSClient::VRU_position_latlon_t currPos;
@@ -358,6 +364,9 @@ void VRUBasicService::checkVamConditions(){
         condition_verified=false;
         vamredmit_verified=false;
         redundancy_mitigation=false;
+        head_restored=false;
+        pos_restored=false;
+        speed_restored=false;
         std::string data_head="";
         std::string data_pos="";
         std::string data_speed="";
@@ -404,13 +413,19 @@ void VRUBasicService::checkVamConditions(){
         currHead=(double)m_VRUdp->getPedHeadingValue();
         
         if(currHead != (double)HeadingValue_unavailable && abs(currHead) < abs(-DBL_MAX)) { // Check if the heading has an out of range value
-          head_diff = currHead - m_prev_heading;
+          // The difference is computed only when the heading included in the previous VAM was available, since m_prev_heading
+          // stores the ETSI "unavailable" value (and not a real heading) when that VAM was sent without a valid heading
+          head_restored = (m_prev_heading == (double)HeadingValue_unavailable);
+          head_diff = head_restored ? 0.0 : currHead - m_prev_heading;
           head_diff += (head_diff>180.0) ? -360.0 : (head_diff<-180.0) ? 360.0 : 0.0;
 
           // Create the data for the log print
               data_head="[HEADING] HeadingUnavailable="+std::to_string((float)HeadingValue_unavailable/10)+" PrevHead="+std::to_string(m_prev_heading)+" CurrHead="+std::to_string(currHead)+" HeadDiff="+std::to_string(head_diff)+"\n";
               
-          if (head_diff > m_head_th || head_diff < -m_head_th)
+          // A VAM is generated also when the heading is available again after a VAM sent without a valid heading, so that the new
+          // heading value is sent as soon as possible, without waiting for another triggering condition (which may take up to T_GenVamMax)
+          // This can be useful to restore VAM transmission after periods of data unavailability, without having to wait for 5 seconds, that is a long time especially for safety-critical applications using VAMs
+          if (head_diff > m_head_th || head_diff < -m_head_th || head_restored)
           {
             if(!redundancy_mitigation && (m_N_GenVam_red==0 || m_N_GenVam_red==m_N_GenVam_max_red)){
               if (m_T_next_dcc == -1 || now - lastVamGen >= m_T_next_dcc)
@@ -433,9 +448,8 @@ void VRUBasicService::checkVamConditions(){
             }
           }	
         } else {
-          m_prev_heading = (double)HeadingValue_unavailable;
           currHead=(double)HeadingValue_unavailable;
-          head_diff = currHead - m_prev_heading;
+          head_diff = 0;
 
           // Create the data for the log print
           data_head="[HEADING] HeadingUnavailable="+std::to_string((float)HeadingValue_unavailable)+" PrevHead="+std::to_string(m_prev_heading)+" CurrHead="+std::to_string(currHead)+" HeadDiff="+std::to_string(head_diff)+"\n";
@@ -448,11 +462,22 @@ void VRUBasicService::checkVamConditions(){
         */
         currPos=m_VRUdp->getPedPosition();
 
-        pos_diff = haversineDist(currPos.lat, currPos.lon, m_prev_pos.lat, m_prev_pos.lon); // Compute the position difference with the previous VAM sent
+        // The VRU Data Provider returns either -DBL_MAX (initialization value) or the ETSI "unavailable" values when the current position is not available
+        pos_avail = currPos.lat != -DBL_MAX && currPos.lon != -DBL_MAX && currPos.lat != Latitude_unavailable && currPos.lon != Longitude_unavailable;
+
+        // The distance is computed only when the current position is available and the position included in the previous VAM was available,
+        // since m_prev_pos stores the ETSI "unavailable" values (and not a real position) when that VAM was sent without a valid position
+        pos_restored = pos_avail && (m_prev_pos.lat == Latitude_unavailable || m_prev_pos.lon == Longitude_unavailable);
+        if(pos_avail && !pos_restored) {
+          pos_diff = haversineDist(currPos.lat, currPos.lon, m_prev_pos.lat, m_prev_pos.lon); // Compute the position difference with the previous VAM sent
+        } else {
+          pos_diff = 0;
+        }
         // Create the data for the log print
-        data_pos="[DISTANCE] PrevLat="+std::to_string(m_prev_pos.lat)+" PrevLon="+std::to_string(m_prev_pos.lon)+" CurrLat="+std::to_string(currPos.lat)+" CurrLon="+std::to_string(currPos.lon)+" PosDiff="+std::to_string(pos_diff)+"\n";
+        data_pos="[DISTANCE] PrevLat="+std::to_string(m_prev_pos.lat)+" PrevLon="+std::to_string(m_prev_pos.lon)+" CurrLat="+(pos_avail ? std::to_string(currPos.lat) : "Unavailable")+" CurrLon="+(pos_avail ? std::to_string(currPos.lon) : "Unavailable")+" PosDiff="+std::to_string(pos_diff)+"\n";
             
-        if (!condition_verified && !vamredmit_verified && (pos_diff > m_pos_th || pos_diff < -m_pos_th)){
+        // A VAM is generated also when the position is available again after a VAM sent without a valid position
+        if (!condition_verified && !vamredmit_verified && (pos_diff > m_pos_th || pos_diff < -m_pos_th || pos_restored)){
           if(!redundancy_mitigation && (m_N_GenVam_red==0 || m_N_GenVam_red==m_N_GenVam_max_red)){
             if (m_T_next_dcc == -1 || now - lastVamGen >= m_T_next_dcc)
             {
@@ -481,12 +506,16 @@ void VRUBasicService::checkVamConditions(){
         */
         currSpeed=m_VRUdp->getPedSpeedValue();
 
-        if(currSpeed != (double)SpeedValue_unavailable && abs(currSpeed) < 1000000) { // Check if the speed has an out of range value
-          speed_diff = currSpeed - m_prev_speed;
+        if(currSpeed != (double)SpeedValue_unavailable && currSpeed >= 0 && currSpeed <= 163.82) { // Check if the speed has an out of range value
+          // The difference is computed only when the speed included in the previous VAM was available, since m_prev_speed
+          // stores the ETSI "unavailable" value (and not a real speed) when that VAM was sent without a valid speed
+          speed_restored = (m_prev_speed == SpeedValue_unavailable);
+          speed_diff = speed_restored ? 0.0 : currSpeed - m_prev_speed;
 
               data_speed="[SPEED] SpeedUnavailable="+std::to_string((float)SpeedValue_unavailable)+" PrevSpeed="+std::to_string(m_prev_speed)+" CurrSpeed="+std::to_string(currSpeed)+" SpeedDiff="+std::to_string(speed_diff)+"\n";
           
-          if (!condition_verified && !vamredmit_verified && (speed_diff > m_speed_th || speed_diff < -m_speed_th))
+          // A VAM is generated also when the speed is available again after a VAM sent without a valid speed
+          if (!condition_verified && !vamredmit_verified && (speed_diff > m_speed_th || speed_diff < -m_speed_th || speed_restored))
           {
             if(!redundancy_mitigation && (m_N_GenVam_red==0 || m_N_GenVam_red==m_N_GenVam_max_red)){
               if (m_T_next_dcc == -1 || now - lastVamGen >= m_T_next_dcc)
@@ -509,9 +538,8 @@ void VRUBasicService::checkVamConditions(){
             }
           }
         } else{
-          m_prev_speed=SpeedValue_unavailable;
               currSpeed=SpeedValue_unavailable;
-              speed_diff = currSpeed - m_prev_speed;
+              speed_diff = 0;
 
               // Create the data for the log print
               data_speed="[SPEED] SpeedUnavailable="+std::to_string((float)SpeedValue_unavailable)+" PrevSpeed="+std::to_string(m_prev_speed)+" CurrSpeed="+std::to_string(currSpeed)+" SpeedDiff="+std::to_string(speed_diff)+"\n";
@@ -639,21 +667,23 @@ void VRUBasicService::checkVamConditions(){
               data="[VAM] VAM sent\n";
               sent="true";
 
-              if(head_diff > m_head_th || head_diff < -m_head_th) {
+              // The VAMs generated because the heading, the position or the speed is available again are currently logged with the motivation
+              // corresponding to the value that became available again: they can be recognized as their difference is zero and their previous value is "unavailable"
+              if(head_diff > m_head_th || head_diff < -m_head_th || head_restored) {
                 motivation="heading";
                 joint=joint+"H";
                 num_VAMs_sent=std::to_string(m_head_sent);
                 numConditions++;
               }
 
-              if((pos_diff > 4.0 || pos_diff < -4.0)) {
+              if(pos_diff > 4.0 || pos_diff < -4.0 || pos_restored) {
                 motivation="position";
                 joint=joint+"P";
                 num_VAMs_sent=std::to_string(m_pos_sent);
                 numConditions++;
               }
 
-              if(speed_diff > 0.5 || speed_diff < -0.5) {
+              if(speed_diff > 0.5 || speed_diff < -0.5 || speed_restored) {
                 motivation="speed";
                 joint=joint+"S";
                 num_VAMs_sent=std::to_string(m_speed_sent);
@@ -823,6 +853,21 @@ VRUBasicService::generateAndEncodeVam(){
   m_prev_pos = m_VRUdp->getPedPosition();
   m_prev_speed = m_VRUdp->getPedSpeedValue ();
   m_prev_heading = m_VRUdp->getPedHeadingValue ();
+
+  // The previous position, speed and heading are stored as "unavailable" when the VAM has been sent without a valid value
+  // (for instance, when no fix is available, or when the speed provided by the positioning device is out of range), since they cannot and
+  // should not be compared with the next values
+  // The same is done when the VRU Data Provider has just returned -DBL_MAX, which is the value it uses for the data that is not available
+  if(vam_mandatory_data.latitude == Latitude_unavailable || vam_mandatory_data.longitude == Longitude_unavailable || m_prev_pos.lat == -DBL_MAX || m_prev_pos.lon == -DBL_MAX) {
+    m_prev_pos.lat = Latitude_unavailable;
+    m_prev_pos.lon = Longitude_unavailable;
+  }
+  if(vam_mandatory_data.speed.getValue() == SpeedValue_unavailable || m_prev_speed == -DBL_MAX) {
+    m_prev_speed = SpeedValue_unavailable;
+  }
+  if(vam_mandatory_data.heading.getValue() == HeadingValue_unavailable || m_prev_heading == VRUDP_HEADING_UNAVAILABLE) {
+    m_prev_heading = HeadingValue_unavailable;
+  }
 
   /* VAM encoding */
   std::string encode_result = asn1cpp::uper::encode(vam);
