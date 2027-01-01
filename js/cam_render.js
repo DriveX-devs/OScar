@@ -59,7 +59,8 @@ const CAM_DATA = [
 	{label: 'Longitude', field: 4, unavailable: 1800000001, format: (value) => (value/1e7).toFixed(7) + '°'},
 	{label: 'Altitude', field: 5, unavailable: 800001, format: (value) => (value/100).toFixed(2) + ' m'},
 	{label: 'Heading', field: 6, unavailable: 3601, format: (value) => (value/10).toFixed(1) + '°'},
-	{label: 'Speed', field: 7, unavailable: 16383, format: (value) => (value/100).toFixed(2) + ' m/s'},
+	// The speed is inserted into the CAM in ETSI units of [0.01 m/s], but it is shown to the user as km/h
+	{label: 'Speed', field: 7, unavailable: 16383, format: (value) => (value/100*3.6).toFixed(1) + ' km/h'},
 	{label: 'Longitudinal acceleration', field: 8, unavailable: 161, format: (value) => (value/10).toFixed(1) + ' m/s²'},
 	{label: 'Yaw rate', field: 9, unavailable: 32767, format: (value) => (value/100).toFixed(2) + ' °/s'},
 	{label: 'Curvature', field: 10, unavailable: 1023, format: (value) => (value/10000).toFixed(4) + ' 1/m'},

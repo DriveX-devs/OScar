@@ -524,7 +524,9 @@ void CABasicService::checkCamConditions() {
        * the position included in the CAM previously transmitted by the originating
        * ITS-S exceeds 4 m;
       */
-      if(currPos.first != -DBL_MAX && currPos.second != -DBL_MAX) {
+      // The distance is computed only when the position included in the previous CAM was available, since m_prev_pos
+      // stores the ETSI "unavailable" values (and not a real position) when that CAM was sent without a valid position
+      if(currPos.first != -DBL_MAX && currPos.second != -DBL_MAX && m_prev_pos.first != Latitude_unavailable && m_prev_pos.second != Longitude_unavailable) {
           pos_diff = haversineDist(currPos.first, currPos.second, m_prev_pos.first,m_prev_pos.second);
       } else {
           pos_diff = 0;

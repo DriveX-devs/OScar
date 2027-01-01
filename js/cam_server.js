@@ -32,7 +32,10 @@ if(server_argv.length!=4) {
 }
 
 // Create a new HTTP server with express.static
-// The files are the same served by the vehicle visualizer, but the default page is the one of the CAM visualizer
+// The server makes available to the browser the whole folder containing this script, which is the same folder of
+// the main vehicle visualizer (see server.js), so that the two web pages can share the same images and libraries
+// The only difference is the "index" option: when the browser requests the root address (e.g., with http://localhost:8081),
+// it receives the page of the CAM visualizer (cam_index.html) instead of the one of the vehicle visualizer (index.html)
 const express = require('express');
 const app = express();
 app.use(express.static(path.join(__dirname, '/'), {index: 'cam_index.html'}));
@@ -101,6 +104,8 @@ udpSocket.on('message', (msg,rinfo) => {
         process.exit(0);
     } else {
         // Save a copy of all the "CAM" messages inside "cammsgs"
+        // This enables late-connecting clients to receive the information about CAMs sent before their connection
+        // Important: for performance and memory usage reasons, only the last MAX_STORED_CAM_MESSAGES messages are stored
         if(msg_fields[0] === "cam") {
             cammsgs.push(msg_str);
             if(cammsgs.length > MAX_STORED_CAM_MESSAGES) {
@@ -109,7 +114,6 @@ udpSocket.on('message', (msg,rinfo) => {
         }
 
         // Forward the "CAM" messages and all the other messages to the client via socket.io
-        // This enables late-connecting clients to receive the information about CAMs sent before their connection
         io.sockets.send(msg_str);
     }
 });
