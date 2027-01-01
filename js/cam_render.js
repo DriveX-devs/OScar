@@ -157,7 +157,7 @@ var periodicity_plot = new Chart(document.getElementById('histogramid'), {
 		maintainAspectRatio: false,
 		animation: false,
 		scales: {
-			x: {stacked: true, grid: {display: false}, title: {display: true, text: 'CAM periodicity [ms]'}},
+			x: {stacked: true, grid: {display: false}, title: {display: true, text: 'CAM inter-transmission time [ms]'}},
 			y: {stacked: true, ticks: {precision: 0}, title: {display: true, text: 'Occurrences'}}
 		},
 		plugins: {
