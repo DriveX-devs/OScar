@@ -66,7 +66,7 @@ class vehicleVisualizer
 		// These methods allows the user to check whether the UDP socket creation was successfully executed or whether the "map draw" message was successfully sent via UDP
 		bool isConnected() {return m_is_connected;}
 		bool mapDrawSent() {return m_is_map_sent;}
-	private:
+	protected:
 		int m_port;
 		int m_httpport;
 		std::string m_ip;
@@ -76,6 +76,11 @@ class vehicleVisualizer
 		bool m_is_server_active;
 		std::string m_serverpath;
 
+		// Path of the FIFO special file used by startServer(), to which the PID of this OScar instance is appended
+		// Two visualizers (e.g., this one and a CAM visualizer) started by the same OScar instance must use two different FIFO special files
+		std::string m_fifoprefix = "/tmp/vehvizfifo";
+
+	private:
 		// Internal (private) function to open the UDP socket for the communication with the Node.js server
 		int socketOpen(void);
 };

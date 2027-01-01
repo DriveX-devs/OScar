@@ -8,6 +8,7 @@
 #include "btp.h"
 #include "MetricSupervisor.h"
 #include "LDMmap.h"
+#include "cam-visualizer.h"
 #include <functional>
 #include <atomic>
 #include <thread>
@@ -55,6 +56,10 @@ public:
   void setVDP(VDPGPSClient* vdp) {m_vdp=vdp;}
   void setLDM(ldmmap::LDMMap* LDM) {m_LDM=LDM;}
   void setMetricSupervisor(MetricSupervisor *met_sup_ptr) {m_met_sup_ptr = met_sup_ptr;}
+  // OScar also supports an web-based HMI for the CA Basic Service, showing the transmitted CAMs in a map
+  // together with other statistics related to the triggering conditions
+  // The "CAM visualizer" is optional and it is activated only wgen a pointer is passed through this setter
+  void setCAMVisualizer(camVisualizer *camviz_ptr) {m_camviz_ptr = camviz_ptr;}
 
   void force20HzFreq() {m_force_20Hz_freq=true;}
   void disable20HzFreq() {m_force_20Hz_freq=false;}
@@ -160,6 +165,11 @@ private:
 
   // Metric Supervisor pointer
   MetricSupervisor *m_met_sup_ptr = nullptr;
+
+  // CAM visualizer pointer
+  camVisualizer *m_camviz_ptr = nullptr;
+  // Data inserted into the last CAM - to be sent to the CAM visualizer
+  VDPGPSClient::CAM_mandatory_data_t m_last_cam_data;
 
   long m_T_next_dcc = -1;
   uint8_t m_priority = 0;

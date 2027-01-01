@@ -224,7 +224,7 @@ vehicleVisualizer::startServer()
 	// Basically this file will be used as a pipe to tell OScar when the node.js server UDP socket
 	// creation is complete, so that OScar can start sending information to the server
 	// The special FIFO file will be named "vehvizfifo<PID of this OScar instance>"
-	std::string fifofile = "/tmp/vehvizfifo" + std::to_string(getpid());
+	std::string fifofile = m_fifoprefix + std::to_string(getpid());
 	int fifofd=-1;
 
 	// Print an error and exit if mkfifo() failed due to any reason different than an already existing file (errno==EEXIST)

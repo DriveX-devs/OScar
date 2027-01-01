@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<!--
+SPDX-License-Identifier: Apache-2.0
+Copyright 2026 DriveX-devs
+-->
+<html lang="en-US">
+<head>
+	<title>OScar CAM visualizer</title>
+	<meta charset="utf-8" />
+	<link rel="stylesheet" href="https://unpkg.com/leaflet@1.7.1/dist/leaflet.css" integrity="sha512-xodZBNTC5n17Xt2atTPuE1HxjVMSvLVW9ocqUKLsCC5CXdbqCmblAshOMAS6/keqq/sMZMZ19scR4PsZChSR7A==" crossorigin=""/>
+	<link rel="stylesheet" href="style/cam_style.css">
+</head>
+
+<body>
+
+<div id="statusid"></div>
+
+<!-- Top left pane: histogram and donut chart plots of the distribution of the CAM triggering conditions -->
+<div id="plotsid" class="pane">
+	<h1>CAM triggering conditions</h1>
+	<div class="panecontent">
+		<div id="histogramboxid" class="plotbox"><canvas id="histogramid"></canvas></div>
+		<div id="donutboxid" class="plotbox"><canvas id="donutid"></canvas></div>
+		<table id="legendid"></table>
+	</div>
+</div>
+
+<!-- Top right pane: kinematic data as inserted into the last CAM (updated at the same frequency of CAM transmission)-->
+<div id="dataid" class="pane">
+	<h1>Dynamic data of the last CAM</h1>
+	<div id="lastcamid">CAMs sent: <b id="camcountid">0</b> &middot; Last CAM: <span id="lastcamdotid" class="dot" style="display: none"></span><b id="lastcamtextid">-</b></div>
+	<div id="datagridid" class="panecontent"></div>
+</div>
+
+<!-- Bottom pane: Leaflet.js map with the ego vehicle and the positions in which the CAMs are sent -->
+<div id="mapid"></div>
+
+<script src="https://unpkg.com/leaflet@1.7.1/dist/leaflet.js" integrity="sha512-XQoYMqMTK8LvdxXYG3nZ448hOEQiglfqkJs1NOQV44cWnUrBc8PkAOcXy20w0vlaXaVUearIOBhiXZ5V3ynxwA==" crossorigin=""></script>
+<script src="./external_libraries/Leaflet.rotatedMarker/leaflet.rotatedMarker.js"></script>
+<script src="./external_libraries/Chart.js/chart.umd.min.js"></script>  <!-- Chart.js library for the histogram and donut chart plots, stored locally as opposed to Leaflet.js -->
+<script src="/socket.io/socket.io.js"></script>
+<script src="cam_render.js"></script>
+
+</body>
+</html>

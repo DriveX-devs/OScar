@@ -47,6 +47,7 @@
 
 #include "JSONserver.h"
 #include "vehicle-visualizer.h"
+#include "cam-visualizer.h"
 
 // DCC and MetricSupervisor
 #include "DCC.h"
@@ -64,6 +65,10 @@
 #define DEFAULT_VEHVIZ_WEB_PORT 8080
 // Default Vehicle Visualizer web-based GUI update rate, in seconds
 #define DEFAULT_VEHVIZ_UPDATE_INTERVAL_SECONDS 0.5
+
+// CAM visualizer default options
+#define DEFAULT_CAMVIZ_NODEJS_UDP_PORT 48111
+#define DEFAULT_CAMVIZ_WEB_PORT 8081
 
 #define DEFAULT_JSON_OVER_TCP_PORT 49000
 
@@ -766,6 +771,11 @@ int main (int argc, char *argv[]) {
     // Vehicle Visualizer options
     vizOptions_t vizOpts;
 
+    // CAM Visualizer options (the CAM Visualizer is disabled by default)
+    bool enable_cam_visualizer = false;
+    int camviz_nodejs_port = DEFAULT_CAMVIZ_NODEJS_UDP_PORT;
+    int camviz_web_interface_port = DEFAULT_CAMVIZ_WEB_PORT;
+
     // Wrong input threshold
     long wrong_input_threshold = 1000;
 
@@ -833,7 +843,7 @@ int main (int argc, char *argv[]) {
 
     // Parse the command line options with the TCLAP library
     try {
-        TCLAP::CmdLine cmd("OScar: the open ETSI C-ITS implementation", ' ', "12.1");
+        TCLAP::CmdLine cmd("OScar: the open ETSI C-ITS implementation", ' ', "13.0");
 
         // TCLAP arguments: short option (can be left empty for long-only options), long option, description, is it mandatory?, default value, type indication (just a string to help the user)
         // All options should be added here in alphabetical order. Long-only options should be added after the sequence of short+long options.
@@ -1201,6 +1211,22 @@ int main (int argc, char *argv[]) {
                                                 false, "", "string");
         cmd.add(LogfileReceivingGN);
 
+        // CAM Visualizer options
+        TCLAP::SwitchArg EnableCAMVisualizer("", "enable-CAM-visualizer",
+                                             "Enable a web-based CA Basic Service dashboard (the \"CAM visualizer\"), which shows in real time the CAM triggering conditions, the kinematic data inserted into the CAMs and a map with the positions in which the CAMs are sent. It can be used only if the dissemination of CAMs is enabled, and it can be enabled together with the OScar HMI. Default: disabled.",
+                                             false);
+        cmd.add(EnableCAMVisualizer);
+
+        TCLAP::ValueArg<long> CV_NodejsPortArg("", "camviz-nodejs-port",
+                                               "[Considered only if --enable-CAM-visualizer is specified] Advanced option: set the port number for the UDP connection to the CAM Visualizer Node.js server",
+                                               false, DEFAULT_CAMVIZ_NODEJS_UDP_PORT, "integer");
+        cmd.add(CV_NodejsPortArg);
+
+        TCLAP::ValueArg<long> CV_WebInterfacePortArg("", "camviz-web-interface-port",
+                                                     "[Considered only if --enable-CAM-visualizer is specified] Advanced option: set the port at which the web interface of the CAM Visualizer will be available",
+                                                     false, DEFAULT_CAMVIZ_WEB_PORT, "integer");
+        cmd.add(CV_WebInterfacePortArg);
+
         cmd.parse(argc, argv);
 
         dissem_vif = vifName.getValue();
@@ -1289,6 +1315,10 @@ int main (int argc, char *argv[]) {
         vizOpts.vehviz_web_interface_port = VV_WebInterfacePortArg.getValue();
         vizOpts.vehviz_update_interval_sec = VV_UpdateIntervalArg.getValue();
         vizOpts.vehviz_nodejs_addr = VV_NodejsAddrArg.getValue();
+
+        enable_cam_visualizer = EnableCAMVisualizer.getValue();
+        camviz_nodejs_port = CV_NodejsPortArg.getValue();
+        camviz_web_interface_port = CV_WebInterfacePortArg.getValue();
 
         veh_data_sock_addr = SendVehdataSocket.getValue();
         veh_data_periodicity_s = SendVehdataPeriod.getValue();
@@ -1408,6 +1438,13 @@ int main (int argc, char *argv[]) {
             std::cerr
                     << "[WARN] Enabling reception without HMI is not recommended! However, it is possible and everything should just work."
                     << std::endl;
+        }
+
+        if (enable_cam_visualizer == true && enable_CAM_dissemination == false) {
+            std::cerr
+                    << "[ERROR] The CAM visualizer can be used only when the dissemination of CAMs is enabled with --enable-CAMs-dissemination/-C."
+                    << std::endl;
+            return 1;
         }
 
         if (enable_DCC == true) {
@@ -1896,6 +1933,20 @@ int main (int argc, char *argv[]) {
     }
     else if (enable_MCM_tx) {
         BTP.setVDP(vdpgpsc);
+    }
+
+    // If the CAM visualizer has been enabled, start its Node.js server and pass the pointer to the camVisualizer object to the CABasicService
+    // The map is initially centered on the same position that is used for the LDM and for the main web-based HMI
+    camVisualizer camVisObj(camviz_nodejs_port);
+    if (enable_cam_visualizer) {
+        std::pair<double, double> centralLatLon = db_ptr->getCentralLatLon();
+
+        camVisObj.setHTTPPort(camviz_web_interface_port);
+        camVisObj.startServer();
+        camVisObj.connectToServer();
+        camVisObj.sendMapDraw(centralLatLon.first, centralLatLon.second);
+
+        cabs.setCAMVisualizer(&camVisObj);
     }
 
     JSONserver jsonsrv(db_ptr,nullptr);

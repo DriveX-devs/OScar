@@ -1,0 +1,201 @@
+html, body {
+	height: 100%;
+	width: 100%;
+}
+
+/* The page is divided in three panes: two in the top row and the map, which covers the whole bottom row */
+body {
+	padding: 0;
+	margin: 0;
+	display: grid;
+	grid-template-columns: 3fr 2fr;
+	grid-template-rows: 42fr 58fr;
+	gap: 4px;
+	font-family: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+	color: #1f2328;
+	background: #d8dee4;
+}
+
+#statusid {
+	position: fixed;
+	top: 8px;
+	left: 50%;
+	transform: translateX(-50%);
+	z-index: 2000;
+	padding: 4px 12px;
+	border: 1px solid #d8dee4;
+	border-radius: 6px;
+	background: #ffffff;
+	font-size: 14px;
+}
+
+#statusid:empty {
+	display: none;
+}
+
+.pane {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+	min-height: 0;
+	box-sizing: border-box;
+	padding: 8px 12px;
+	overflow: hidden;
+	background: #ffffff;
+}
+
+.pane h1 {
+	margin: 0 0 6px 0;
+	font-size: 15px;
+	font-weight: 600;
+}
+
+.panecontent {
+	flex: 1;
+	min-height: 0;
+}
+
+/* Top left pane: the two plots and their legend are placed side by side */
+#plotsid .panecontent {
+	display: flex;
+	align-items: stretch;
+	gap: 12px;
+}
+
+.plotbox {
+	position: relative;
+	min-width: 0;
+	min-height: 0;
+	overflow: hidden;
+}
+
+#histogramboxid {
+	flex: 3;
+}
+
+#donutboxid {
+	flex: 1.3;
+}
+
+#legendid {
+	align-self: center;
+	border-collapse: collapse;
+	font-size: 13px;
+}
+
+#legendid th {
+	padding: 2px 6px;
+	font-weight: 400;
+	color: #656d76;
+	text-align: right;
+}
+
+#legendid td {
+	padding: 3px 6px;
+	text-align: right;
+	white-space: nowrap;
+	font-variant-numeric: tabular-nums;
+}
+
+#legendid th:first-child, #legendid td:first-child {
+	text-align: left;
+}
+
+/* Colored square identifying a triggering condition in the legend of the plots */
+.swatch {
+	display: inline-block;
+	width: 12px;
+	height: 12px;
+	margin-right: 6px;
+	border-radius: 2px;
+	vertical-align: -1px;
+}
+
+/* Colored dot identifying a triggering condition, drawn like the dots on the map */
+.dot {
+	display: inline-block;
+	box-sizing: border-box;
+	width: 11px;
+	height: 11px;
+	margin-right: 6px;
+	border-radius: 50%;
+	vertical-align: -1px;
+}
+
+/* Dot of the first CAM, which is white with a black outline */
+.dot.firstcam {
+	border: 2px solid #000000;
+	background: #ffffff;
+}
+
+/* The "Fixed rate" rows of the legends are shown only after a CAM sent at a fixed rate has been notified to the visualizer */
+body:not(.fixedrate) .fixedrateonly {
+	display: none;
+}
+
+/* Top right pane: one tile for each piece of dynamic data */
+#lastcamid {
+	margin-bottom: 8px;
+	font-size: 13px;
+	color: #656d76;
+}
+
+#lastcamid b {
+	color: #1f2328;
+}
+
+#datagridid {
+	display: grid;
+	grid-template-columns: repeat(3, 1fr);
+	grid-auto-rows: 1fr;
+	gap: 6px;
+}
+
+.datatile {
+	display: flex;
+	flex-direction: column;
+	justify-content: center;
+	min-width: 0;
+	min-height: 0;
+	padding: 2px 10px;
+	border: 1px solid #d8dee4;
+	border-radius: 6px;
+	overflow: hidden;
+	white-space: nowrap;
+}
+
+.datalabel, .dataraw {
+	font-size: 12px;
+	color: #656d76;
+}
+
+.datavalue {
+	font-size: clamp(15px, 1.5vw, 24px);
+	font-weight: 600;
+}
+
+/* When the window is too narrow to show a whole text of a tile, this makes the text end with an ellipsis */
+.datalabel, .datavalue, .dataraw {
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+/* Bottom pane: the map with the dots corresponding to the position of transmitted CAMs */
+#mapid {
+	grid-column: 1 / 3;
+	min-height: 0;
+}
+
+.mapcontrol {
+	padding: 4px 8px;
+	border-radius: 4px;
+	background: #ffffff;
+	box-shadow: 0 1px 5px rgba(0,0,0,0.4);
+	font-size: 12px;
+	line-height: 18px;
+}
+
+/* The text of the popup of a dot is shown on several lines, which are not further broken over multiple lines */
+.campopup {
+	white-space: pre;
+}

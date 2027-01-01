@@ -142,6 +142,9 @@ CABasicService::fillInCam(asn1cpp::Seq<CAM> &msgstruct, VDPGPSClient::CAM_mandat
         m_prev_speed=m_vdp->getSpeedValueDbl();
         m_prev_heading=m_vdp->getHeadingValue().getValue();
 
+        /* Store the data just inserted into the CAM, for its transmission to the CAM visualizer, when it is enabled */
+        m_last_cam_data=cam_mandatory_data;
+
     } else {
         /* Fill the basicContainer */
         /* There is still no full RSU support in this release */
@@ -253,7 +256,12 @@ CABasicService::startCamDissemination(int desync_ms)
 
 // Function to send the first vehicular CAM and start the following dissemination
 void CABasicService::initDissemination() {
-  generateAndEncodeCam();
+  CAMGeneration_return_t cam_ret;
+  cam_ret=generateAndEncodeCam();
+  // The first CAM is not triggered by any condition, and the CAM visualizer, if enabled, should show it properly as the first transmitted CAM
+  if(cam_ret.error==CAM_NO_ERROR && m_camviz_ptr!=nullptr) {
+    m_camviz_ptr->sendCAMUpdate(m_last_cam_data,lastCamGen,"first");
+  }
   SCHEDULE(m_T_CheckCamGen_ms,CABasicService::checkCamConditions);
   // TODO
   terminateDissemination();
@@ -653,9 +661,8 @@ void CABasicService::checkCamConditions() {
 
       goto_print:
 
-      // If the print on log file is enabled
-      if(m_logfile_file!=nullptr) {
-        
+      // If the print on log file or the CAM visualizer is enabled
+      if(m_logfile_file!=nullptr || m_camviz_ptr!=nullptr) {
         // Initializing
         long int time=duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
 
@@ -738,7 +745,25 @@ void CABasicService::checkCamConditions() {
         }
 
         // Print the data for the log
-        fprintf(m_logfile_file,"%s", data.c_str());
+        if(m_logfile_file!=nullptr) {
+          fprintf(m_logfile_file,"%s", data.c_str());
+        }
+
+        // Update the CAM visualizer, if it is enabled
+        // This is done only here, after the CAM (if any) has been generated and sent, so that the visualizer can never delay the trasmission CAMs
+        if(m_camviz_ptr!=nullptr) {
+          // Update the position and the heading of the ego vehicle (if available)
+          if(currPos.first != -DBL_MAX && currPos.second != -DBL_MAX) {
+            m_camviz_ptr->sendObjectUpdate(std::to_string(m_station_id),currPos.first,currPos.second,m_stationtype,
+                                           headCheck != HeadingValue_unavailable ? headCheckDbl : VIS_HEADING_INVALID,true);
+          }
+
+          // Send the information about the CAM that has just been generated, together with the reason why it was sent and the deltas
+          // with respect to the previous CAM that were computed to check the triggering conditions
+          if(condition_verified) {
+            m_camviz_ptr->sendCAMUpdate(m_last_cam_data,lastCamGen,motivation,head_diff,pos_diff,speed_diff);
+          }
+        }
       }
 
       // Debug print: leave commented when releasing for testing or using for a use case
